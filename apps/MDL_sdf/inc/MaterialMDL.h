@@ -193,9 +193,13 @@ public:
     {
       float val = float(val_ptr[i]);
       if (val < m_range_min)
+      {
         m_range_min = val;
+      }
       if (m_range_max < val)
+      {
         m_range_max = val;
+      }
     }
   }
 

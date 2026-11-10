@@ -1120,7 +1120,9 @@ extern "C" __device__ float df_bsdf_measurement_pdf(
   Texture_handler const* self = static_cast<Texture_handler const*>(self_base);
 
   if (bsdf_measurement_index == 0 || self->num_mbsdfs < bsdf_measurement_index)
+  {
     return 0.0f; // invalid MBSDF returns zero
+  }
 
   const Mbsdf& bm = self->mbsdfs[bsdf_measurement_index - 1];
   unsigned int part_index = static_cast<unsigned int>(part);

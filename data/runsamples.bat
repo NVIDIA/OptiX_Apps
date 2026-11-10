@@ -7,7 +7,7 @@
 @REM heavy scene 1 or multi GPU-s
 .\nvlink_shared -s system_nvlink_shared.txt -d scene_nvlink_spheres_5_5_5.txt
 
-@REM ???
+@REM path-tracing benchmark for GPU resource sharing, derived from nvlink_shared.
 .\bench_shared -s  system_nvlink_shared.txt -d scene_nvlink_spheres_5_5_5.txt
 
 @REM The rtigo9 and rtigo10 examples use an enhanced scene description where camera and tone mapper values can be 
@@ -53,7 +53,7 @@
 .\MDL_renderer -s system_mdl_vMaterials_2.4.txt -d scene_mdl_vMaterials_2.4.txt
 
 .\mdl_sdf -s system_mdl_demo.txt -d scene_mdl_demo.txt
-.\mdl_sdf -s system_mdl_demo.txt -d scene_mdl_demo.txt -pt
+@rem .\mdl_sdf -s system_mdl_demo.txt -d scene_mdl_demo.txt --compile-tasks 0
 
 .\intro_runtime
 .\intro_motion_blur
@@ -65,7 +65,7 @@
 @REM model configurations.
 
 .\MDL_renderer -s system_mdl_hair.txt -d scene_mdl_hair.txt
-.\MDL_renderer -s system_mdl_hair.txt -d scene_mdl_hair.txt -pt
+@rem .\MDL_renderer -s system_mdl_hair.txt -d scene_mdl_hair.txt --compile-tasks 0
 
 
 @REM gltf renderer:  assuming the app is in the optix_apps/build/bin folder!
@@ -76,4 +76,4 @@
 @REM https://sketchfab.com/3d-models/aoshima-pier-point-cloud-9b8a296659274a39a054ca3408145a1b
 @REM This scene has per-point normals, so the lighting is not intuitive.
 @REM Uncheck the "unlit" box to see spheres instead of flat disks.
-@REM .\GLTF_renderer -f aoshimapierpointcloud/scene.gltf -r 0.00005
+@REM .\GLTF_renderer -f aoshimapierpointcloud\scene.gltf -r 0.00005

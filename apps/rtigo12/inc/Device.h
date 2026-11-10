@@ -324,7 +324,8 @@ public:
          const int interop,       // The interop mode to use.
          const unsigned int tex,  // OpenGL HDR texture object handle
          const unsigned int pbo,  // OpenGL PBO handle.
-         const size_t sizeArena); // The default Arena size in mega-bytes.
+         const size_t sizeArena,  // The default Arena size in mega-bytes.
+         const bool compileTasks);
   ~Device();
 
   bool matchUUID(const char* uuid);
@@ -369,6 +370,7 @@ private:
   OptixResult initFunctionTable();
   void initDeviceAttributes();
   void initDeviceProperties();
+  bool m_compileTasks;
   void initPipeline();
 
 public:

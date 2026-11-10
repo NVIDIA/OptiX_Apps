@@ -220,6 +220,11 @@ source_group( "shaders_headers" FILES ${SHADERS_HEADERS} )
 source_group( "prg"             FILES ${PROGRAM_MODULES} )
 source_group( "ptx"             FILES ${KERNEL_MODULES} )
 
+# Keep OptiX program sources visible in IDE projects without compiling them as
+# native CUDA object files. NVCUDA_COMPILE_MODULE above owns their compilation
+# to .optixir/.ptx modules.
+set_source_files_properties(${SHADERS} PROPERTIES HEADER_FILE_ONLY TRUE)
+
 include_directories(
   "."
   "inc"
@@ -261,6 +266,8 @@ target_link_libraries( rtigo9_omm
   ${GLEW_LIBRARIES}
   ${GLFW_LIBRARIES}
   CUDA::cuda_driver
+  # OTK 1.3.0's static OMM baking library requires the CUDA runtime.
+  CUDA::cudart_static
   ${IL_LIBRARIES}
   ${ILU_LIBRARIES}
   ${ILUT_LIBRARIES}

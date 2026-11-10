@@ -190,7 +190,7 @@ Application::Application(GLFWwindow* window, const Options& options)
 
     // disable when profiling module creation
     m_moduleDisableCache = options.getDisableModuleCache();
-    m_printTime = options.getPrintTime();
+    m_compileTasks = options.getCompileTasks();
 
     // Initialize the system options to minimum defaults to work, but require useful settings inside the system options file.
     // The minimum path length values will generate useful direct lighting results, but transmissions will be mostly black.
@@ -273,7 +273,7 @@ Application::Application(GLFWwindow* window, const Options& options)
 
     m_typeEnv = (!m_lightsGUI.empty()) ? m_lightsGUI[0].typeLight : NUM_LIGHT_TYPES; // NUM_LIGHT_TYPES means not an environment light either.
 
-    m_raytracer = std::make_unique<Raytracer>(m_maskDevices, m_typeEnv, m_interop, tex, pbo, m_sizeArena, m_peerToPeer, m_moduleDisableCache, m_printTime);
+    m_raytracer = std::make_unique<Raytracer>(m_maskDevices, m_typeEnv, m_interop, tex, pbo, m_sizeArena, m_peerToPeer, m_moduleDisableCache, m_compileTasks);
 
     // If the raytracer could not be initialized correctly, return and leave Application invalid.
     if (!m_raytracer->m_isValid)

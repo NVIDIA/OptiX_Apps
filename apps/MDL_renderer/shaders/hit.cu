@@ -30,6 +30,8 @@
 
 #include <optix.h>
 
+#include <mi/neuraylib/version.h>
+
 #include "system_data.h"
 #include "per_ray_data.h"
 #include "vertex_attributes.h"
@@ -360,7 +362,11 @@ extern "C" __global__ void __closesthit__radiance()
   // Importance sample the BSDF. 
   if (0 <= idxCallScatteringSample)
   {
+#if MI_NEURAYLIB_API_VERSION >= 58 // MDL SDK 2026.0.0 added the color-mode template.
+    mi::neuraylib::Bsdf_sample_data<> sample_data;
+#else
     mi::neuraylib::Bsdf_sample_data sample_data;
+#endif
 
     int idx = thePrd->idxStack;
 
@@ -673,7 +679,11 @@ extern "C" __global__ void __closesthit__radiance_no_emission()
   // Importance sample the BSDF. 
   if (0 <= idxCallScatteringSample)
   {
+#if MI_NEURAYLIB_API_VERSION >= 58 // MDL SDK 2026.0.0 added the color-mode template.
+    mi::neuraylib::Bsdf_sample_data<> sample_data;
+#else
     mi::neuraylib::Bsdf_sample_data sample_data;
+#endif
 
     int idx = thePrd->idxStack;
 
@@ -1433,7 +1443,11 @@ extern "C" __global__ void __closesthit__curves()
   // Importance sample the hair BSDF. 
   if (0 <= shaderConfiguration.idxCallHairSample)
   {
+#if MI_NEURAYLIB_API_VERSION >= 58 // MDL SDK 2026.0.0 added the color-mode template.
+    mi::neuraylib::Bsdf_sample_data<> sample_data;
+#else
     mi::neuraylib::Bsdf_sample_data sample_data;
+#endif
 
     int idx = thePrd->idxStack;
 

@@ -42,12 +42,14 @@ Raytracer::Raytracer(const int maskDevices,
                      const unsigned int tex,
                      const unsigned int pbo,
                      const size_t sizeArena,
-                     const int p2p)
+                     const int p2p,
+                     const bool compileTasks)
 : m_maskDevices(maskDevices)
 , m_typeEnv(typeEnv)
 , m_interop(interop)
 , m_tex(tex)
 , m_pbo(pbo)
+, m_compileTasks(compileTasks)
 , m_sizeArena(sizeArena)
 , m_peerToPeer(p2p)
 , m_isValid(false)
@@ -762,7 +764,7 @@ void Raytracer::selectDevices()
     {
       const int index = static_cast<int>(m_devicesActive.size());
 
-      Device* device = new Device(ordinal, index, count, m_typeEnv, m_interop, m_tex, m_pbo, m_sizeArena);
+      Device* device = new Device(ordinal, index, count, m_typeEnv, m_interop, m_tex, m_pbo, m_sizeArena, m_compileTasks);
 
       m_devicesActive.push_back(device);
 

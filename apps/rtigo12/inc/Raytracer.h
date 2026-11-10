@@ -60,7 +60,8 @@ public:
             const unsigned int tex,
             const unsigned int pbo,
             const size_t sizeArena,
-            const int peerToPeer);
+            const int peerToPeer,
+            const bool compileTasks);
   ~Raytracer();
 
   int matchUUID(const char* uuid);
@@ -104,6 +105,7 @@ public:
   int          m_interop;     // Which CUDA-OpenGL interop to use.
   unsigned int m_tex;         // The OpenGL texture object used for display. 
   unsigned int m_pbo;         // The pixel buffer object when using INTEROP_MODE_PBO.
+  bool         m_compileTasks;
   size_t       m_sizeArena;   // The default Arena allocation size in mega-bytes, just routed through to Device class.
   int          m_peerToPeer;  // Bitfield encoding for which resources CUDA P2P sharing is allowed:
                               // Bit 0: Allow sharing via PCI-E, ignores the NVLINK topology, just checks cuDeviceCanAccessPeer().

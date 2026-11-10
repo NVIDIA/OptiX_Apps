@@ -27,6 +27,8 @@
  */
 
 #include "inc/Device.h"
+#include "../../common/OptixModuleCompiler.h"
+#include <chrono>
 
 #include "inc/CheckMacros.h"
 
@@ -59,6 +61,13 @@
 #include <iostream>
 #include <mutex>
 #include <string.h>
+
+#if (OPTIX_VERSION >= 90100)
+namespace
+{
+constexpr unsigned int NUM_OPTIX_COMPILE_THREADS = 2;
+}
+#endif
 
 #ifdef _WIN32
 // Original code from optix_stubs.h
@@ -227,8 +236,10 @@ Device::Device(const int ordinal,
                const int interop,
                const unsigned int tex,
                const unsigned int pbo, 
-               const size_t sizeArena)
-: m_ordinal(ordinal)
+               const size_t sizeArena,
+               const bool compileTasks)
+: m_compileTasks(compileTasks)
+, m_ordinal(ordinal)
 , m_index(index)
 , m_count(count)
 , m_typeEnv(typeEnv)
@@ -290,6 +301,17 @@ Device::Device(const int ordinal,
   options.logCallbackLevel    = 3;    // Keep at warning level to suppress the disk cache messages.
 
   OPTIX_CHECK( m_api.optixDeviceContextCreate(m_cudaContext, &options, &m_optixContext) );
+
+#if 0
+  // For profiling only: disable the disk cache.
+  OPTIX_CHECK( m_api.optixDeviceContextSetCacheEnabled(m_optixContext, 0) );
+  int cacheEnabled = 0;
+  OPTIX_CHECK( m_api.optixDeviceContextGetCacheEnabled(m_optixContext, &cacheEnabled) );
+  if (!cacheEnabled)
+  {
+    std::cout << "OptiX disk cache disabled (device " << m_ordinal << ")." << std::endl;
+  }
+#endif
 
   initDeviceProperties(); // OptiX
 
@@ -629,19 +651,69 @@ void Device::initPipeline()
   // Each source file results in one OptixModule.
   std::vector<OptixModule> modules(NUM_MODULE_IDENTIFIERS);
 
-  // Create all modules:
-  for (size_t i = 0; i < m_moduleFilenames.size(); ++i)
-  {
-    // Since OptiX 7.5.0 the program input can either be *.ptx source code or *.optixir binary code.
-    // The module filenames are automatically switched between *.ptx or *.optixir extension based on the definition of USE_OPTIX_IR
-    std::vector<char> programData = readData(m_moduleFilenames[i]);
+  using CompilationClock = std::chrono::steady_clock;
+  double compilationSeconds = 0.0;
+  auto compilationStart = CompilationClock::now();
 
-#if (OPTIX_VERSION >= 70700)
-    OPTIX_CHECK( m_api.optixModuleCreate(m_optixContext, &mco, &pco, programData.data(), programData.size(), nullptr, nullptr, &modules[i]) );
-#else
-    OPTIX_CHECK( m_api.optixModuleCreateFromPTX(m_optixContext, &mco, &pco, programData.data(), programData.size(), nullptr, nullptr, &modules[i]) );
-#endif
+  // Keep every input buffer alive until the complete batch has finished compiling.
+  std::vector<std::vector<char>> moduleInputs;
+  moduleInputs.reserve(m_moduleFilenames.size());
+  for (const std::string& filename : m_moduleFilenames)
+  {
+    moduleInputs.push_back(readData(filename));
   }
+
+  compilationStart = CompilationClock::now();
+
+#if (OPTIX_VERSION >= 90100)
+  if (m_compileTasks)
+  {
+    std::vector<OptixModuleCompileState> states(moduleInputs.size());
+    try
+    {
+      // Start the pool before submitting modules, as in optixCompileWithTasks.
+      optix::CompileWithTasks::OptixTaskExecutePool pool(m_api);
+      pool.m_threadPool.startPool(NUM_OPTIX_COMPILE_THREADS);
+      pool.m_maxNumAdditionalTasks = 2;
+      for (size_t i = 0; i < moduleInputs.size(); ++i)
+      {
+        OptixTask initialTask = nullptr;
+        OPTIX_CHECK( m_api.optixModuleCreateWithTasks(m_optixContext, &mco, &pco,
+                      moduleInputs[i].data(), moduleInputs[i].size(), nullptr, nullptr,
+                      &modules[i], &initialTask) );
+        OPTIX_CHECK( m_api.optixModuleGetCompilationState(modules[i], &states[i]) );
+        pool.addTaskAndExecute(initialTask, modules[i], states[i]);
+      }
+      OPTIX_CHECK( pool.waitForModuleTasks(states.data(), states.size()) );
+      pool.m_threadPool.terminate();
+    }
+    catch (...)
+    {
+      // The pool has joined every worker before any module is destroyed.
+      for (OptixModule module : modules)
+      {
+        if (module)
+        {
+          OPTIX_CHECK_NO_THROW( m_api.optixModuleDestroy(module) );
+        }
+      }
+      throw;
+    }
+  }
+  else
+#endif
+  {
+    for (size_t i = 0; i < moduleInputs.size(); ++i)
+    {
+      const std::vector<char>& programData = moduleInputs[i];
+#if (OPTIX_VERSION >= 70700)
+      OPTIX_CHECK( m_api.optixModuleCreate(m_optixContext, &mco, &pco, programData.data(), programData.size(), nullptr, nullptr, &modules[i]) );
+#else
+      OPTIX_CHECK( m_api.optixModuleCreateFromPTX(m_optixContext, &mco, &pco, programData.data(), programData.size(), nullptr, nullptr, &modules[i]) );
+#endif
+    }
+    }
+  compilationSeconds += std::chrono::duration<double>(CompilationClock::now() - compilationStart).count();
 
   std::vector<OptixProgramGroupDesc> programGroupDescriptions(NUM_PROGRAM_GROUP_IDS);
   memset(programGroupDescriptions.data(), 0, sizeof(OptixProgramGroupDesc) * programGroupDescriptions.size());
@@ -824,7 +896,9 @@ void Device::initPipeline()
 
   std::vector<OptixProgramGroup> programGroups(programGroupDescriptions.size());
   
+  compilationStart = CompilationClock::now();
   OPTIX_CHECK( m_api.optixProgramGroupCreate(m_optixContext, programGroupDescriptions.data(), (unsigned int) programGroupDescriptions.size(), &pgo, nullptr, nullptr, programGroups.data()) );
+  compilationSeconds += std::chrono::duration<double>(CompilationClock::now() - compilationStart).count();
 
   OptixPipelineLinkOptions plo = {};
 
@@ -843,7 +917,17 @@ void Device::initPipeline()
   #endif // USE_DEBUG_EXCEPTIONS
 #endif // 70700
 
+  compilationStart = CompilationClock::now();
   OPTIX_CHECK( m_api.optixPipelineCreate(m_optixContext, &pco, &plo, programGroups.data(), (unsigned int) programGroups.size(), nullptr, nullptr, &m_pipeline) );
+  compilationSeconds += std::chrono::duration<double>(CompilationClock::now() - compilationStart).count();
+
+#if (OPTIX_VERSION >= 90100)
+  const bool tasks = m_compileTasks;
+#else
+  const bool tasks = false;
+#endif
+  std::cout << "Total OptiX compilation time (device " << m_ordinal
+            << ", tasks " << (tasks ? "on" : "off") << "): " << compilationSeconds << " s" << std::endl;
 
   // STACK SIZES
   OptixStackSizes ssp = {}; // Whole pipeline.

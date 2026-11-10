@@ -398,7 +398,7 @@ public:
   SbtRecordGeometryInstanceData m_sbtRecordHitRadianceCutout;
   SbtRecordGeometryInstanceData m_sbtRecordHitShadowCutout;
 
-  CUdeviceptr m_d_ias;
+  CUdeviceptr m_d_ias{ 0 };
 
   std::vector<GeometryData>  m_geometryData;
 
@@ -406,7 +406,7 @@ public:
   std::vector<InstanceData>  m_instanceData; // idGeometry, idMaterial, idLight
 
   std::vector<SbtRecordGeometryInstanceData> m_sbtRecordGeometryInstanceData;
-  SbtRecordGeometryInstanceData*             m_d_sbtRecordGeometryInstanceData;
+  SbtRecordGeometryInstanceData*             m_d_sbtRecordGeometryInstanceData{ nullptr };
   
   SystemData  m_systemData;   // This contains the root traversable handle as well.
   SystemData* m_d_systemData; // Device side CUdeviceptr of the system data.

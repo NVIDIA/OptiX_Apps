@@ -42,10 +42,15 @@ message("LOCAL_3RDPARTY = " "${LOCAL_3RDPARTY}")
 
 set(CMAKE_MODULE_PATH "${LOCAL_3RDPARTY}/CMake")
 message("CMAKE_MODULE_PATH = " "${CMAKE_MODULE_PATH}")
+message("CMAKE_CUDA_ARCHITECTURES = " "${CMAKE_CUDA_ARCHITECTURES}")
 
 find_package(CUDAToolkit 10.0 REQUIRED)
 
 # Set sm_xx for all the apps
+if(NOT ("${CMAKE_CUDA_ARCHITECTURES}" STREQUAL ""))
+  message(STATUS "Warning CMAKE_CUDA_ARCHITECTURES not empty but finding out architectures nonetheless")
+endif()
+
 if( ${CUDAToolkit_VERSION} VERSION_GREATER_EQUAL "13.0" )
   # Drop architectures older than sm_75
   set(SM_COMPUTE compute_75)

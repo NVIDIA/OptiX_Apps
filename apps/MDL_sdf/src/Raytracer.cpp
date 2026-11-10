@@ -164,7 +164,7 @@ Raytracer::Raytracer(const int maskDevices,
                      const size_t sizeArena,
                      const int p2p,
                      const bool moduleDisableCache,
-                     const bool printTime)
+                     const bool compileTasks)
 : m_maskDevices(maskDevices)
 , m_typeEnv(typeEnv)
 , m_interop(interop)
@@ -179,7 +179,7 @@ Raytracer::Raytracer(const int maskDevices,
 , m_iterationIndex(0)
 , m_samplesPerPixel(1)
 , m_moduleDisableCache(moduleDisableCache)
-, m_printTime(printTime)
+, m_compileTasks(compileTasks)
 {
   CU_CHECK( cuInit(0) ); // Initialize CUDA driver API.
 
@@ -871,7 +871,7 @@ void Raytracer::selectDevices()
     {
       const int index = static_cast<int>(m_devicesActive.size());
 
-      Device* device = new Device(ordinal, index, count, m_typeEnv, m_interop, m_tex, m_pbo, m_sizeArena, m_moduleDisableCache, m_printTime);
+      Device* device = new Device(ordinal, index, count, m_typeEnv, m_interop, m_tex, m_pbo, m_sizeArena, m_moduleDisableCache, m_compileTasks);
 
       m_devicesActive.push_back(device);
 
@@ -1293,9 +1293,9 @@ const char* message_kind_to_string(mi::neuraylib::IMessage::Kind message_kind)
       return "MDL SDK";
     case mi::neuraylib::IMessage::MSG_IMP_EXP:
       return "Importer/Exporter";
-    case mi::neuraylib::IMessage::MSG_COMILER_BACKEND:
+    case mi::neuraylib::IMessage::MSG_COMPILER_BACKEND:
       return "Compiler Backend";
-    case mi::neuraylib::IMessage::MSG_COMILER_CORE:
+    case mi::neuraylib::IMessage::MSG_COMPILER_CORE:
       return "Compiler Core";
     case mi::neuraylib::IMessage::MSG_COMPILER_ARCHIVE_TOOL:
       return "Compiler Archive Tool";
@@ -1361,7 +1361,7 @@ public:
         return; // DEBUG No verbose messages.
       case mi::base::MESSAGE_SEVERITY_DEBUG:
         return; // DEBUG No debug messages.
-      case mi::base::MESSAGE_SEVERITY_FORCE_32_BIT:
+      default:
         return;
     }
 
@@ -1420,15 +1420,21 @@ public:
       {
         case mi::neuraylib::IValue::VK_TEXTURE:
           if (m_target_code->get_texture_is_body_resource(res_idx))
+          {
             return res_idx;
+          }
           break;
         case mi::neuraylib::IValue::VK_LIGHT_PROFILE:
           if (m_target_code->get_light_profile_is_body_resource(res_idx))
+          {
             return res_idx;
+          }
           break;
         case mi::neuraylib::IValue::VK_BSDF_MEASUREMENT:
           if (m_target_code->get_bsdf_measurement_is_body_resource(res_idx))
+          {
             return res_idx;
+          }
           break;
         default:
           return 0u;  // invalid kind
@@ -1481,7 +1487,9 @@ public:
   {
     char const* str_val = s->get_value();
     if (str_val == nullptr)
+    {
       return 0u;
+    }
 
     for (mi::Size i = 0, n = m_target_code->get_string_constant_count(); i < n; ++i)
     {

@@ -49,6 +49,7 @@
 #include "inc/SceneGraph.h"
 #include "inc/Texture.h"
 #include "inc/MyAssert.h"
+#include "../../common/OptixModuleCompiler.h"
 #include "inc/Timer.h"
 
 #include "inc/CompileResult.h"
@@ -413,7 +414,7 @@ public:
          const unsigned int pbo,  // OpenGL PBO handle.
          const size_t sizeArena,
          const bool   moduleDisableCache, // When profiling program compilation
-         const bool   printTime );        // When profiling program compilation
+         const bool   compileTasks );
   ~Device();
 
   bool matchUUID(const char* uuid);
@@ -485,6 +486,10 @@ private:
   OptixResult initFunctionTable();
   void initDeviceAttributes();
   void initDeviceProperties();
+#if (OPTIX_VERSION >= 90100)
+  std::unique_ptr<optix::CompileWithTasks::OptixTaskExecutePool> m_compilePool;
+  std::vector<OptixModule> compileModulesWithTasks(const std::vector<std::vector<char>>& inputs);
+#endif
   void initPipeline();
   void printModuleTimings() const;
 
@@ -534,7 +539,7 @@ public:
   OptixPipelineLinkOptions    m_plo;
   OptixProgramGroupOptions    m_pgo; // This is a just placeholder.
   Timer                       m_moduleTimer;
-  bool                        m_printTime = false;
+  bool                        m_compileTasks = true;
   double                      m_moduleTimerModuleCreateSum       = 0.0; // seconds
   double                      m_moduleTimerProgramGroupCreateSum = 0.0; // seconds
   double                      m_moduleTimerPipelineCreateSum     = 0.0; // seconds

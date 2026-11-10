@@ -241,6 +241,11 @@ source_group( "shaders_headers" FILES ${SHADERS_HEADERS} )
 source_group( "prg"             FILES ${PROGRAM_MODULES} )
 source_group( "ptx"             FILES ${KERNEL_MODULES} )
 
+# Keep OptiX program sources visible in IDE projects without compiling them as
+# native CUDA object files. NVCUDA_COMPILE_MODULE above owns their compilation
+# to .optixir modules.
+set_source_files_properties(${SHADERS} PROPERTIES HEADER_FILE_ONLY TRUE)
+
 include_directories(
   "."
   "inc"

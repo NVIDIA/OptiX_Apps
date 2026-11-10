@@ -108,6 +108,29 @@ else()
   endif()
 endif()
 
+# Keep only architectures supported by the selected compiler (for example,
+# CUDA 12.6 cannot compile compute_120).
+execute_process(COMMAND "${CMAKE_CUDA_COMPILER}" --list-gpu-arch
+  OUTPUT_VARIABLE SUPPORTED_CUDA_ARCHITECTURES
+  ERROR_VARIABLE CUDA_ARCHITECTURES_ERROR
+  RESULT_VARIABLE CUDA_ARCHITECTURES_RESULT)
+  
+if(NOT CUDA_ARCHITECTURES_RESULT EQUAL 0)
+  message(FATAL_ERROR "Cannot query CUDA architectures: ${CUDA_ARCHITECTURES_ERROR}")
+endif()
+
+string(REGEX MATCHALL "compute_[0-9]+" SUPPORTED_CUDA_ARCHITECTURES "${SUPPORTED_CUDA_ARCHITECTURES}")
+foreach(ARCH IN LISTS CMAKE_CUDA_ARCHITECTURES)
+  if(NOT "compute_${ARCH}" IN_LIST SUPPORTED_CUDA_ARCHITECTURES)
+    message(STATUS "Skipping compute_${ARCH}: unsupported by the selected CUDA compiler")
+    list(REMOVE_ITEM CMAKE_CUDA_ARCHITECTURES "${ARCH}")
+  endif()
+endforeach()
+
+if(NOT CMAKE_CUDA_ARCHITECTURES OR NOT "compute_${LIB_CUDA_ARCHITECTURE}" IN_LIST SUPPORTED_CUDA_ARCHITECTURES)
+  message(FATAL_ERROR "The selected CUDA compiler does not support the required architectures")
+endif()
+
 # message(STATUS "CMAKE_CUDA_ARCHITECTURES set to ${CMAKE_CUDA_ARCHITECTURES}")
 # message(STATUS "LIB_CUDA_ARCHITECTURES set to ${LIB_CUDA_ARCHITECTURE}")
 

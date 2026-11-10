@@ -60,6 +60,13 @@
 #include <mutex>
 #include <string.h>
 
+#if (OPTIX_VERSION >= 90100)
+namespace
+{
+constexpr unsigned int NUM_OPTIX_COMPILE_THREADS = 2;
+}
+#endif
+
 #ifdef _WIN32
 // Original code from optix_stubs.h
 static void* optixLoadWindowsDll(void)
@@ -241,7 +248,7 @@ Device::Device(const int ordinal,
                const unsigned int pbo,
                const size_t sizeArena,
                const bool moduleDisableCache,
-               const bool printTime)
+               const bool compileTasks)
   : m_ordinal(ordinal)
   , m_index(index)
   , m_count(count)
@@ -256,7 +263,7 @@ Device::Device(const int ordinal,
   , m_cudaGraphicsResource(nullptr)
   , m_sizeMemoryTextureArrays(0)
   , m_moduleDisableCache(moduleDisableCache)
-  , m_printTime(printTime)
+  , m_compileTasks(compileTasks)
 {
   // Get the CUdevice handle from the CUDA device ordinal.
   CU_CHECK( cuDeviceGet(&m_cudaDevice, m_ordinal) );
@@ -440,6 +447,9 @@ Device::Device(const int ordinal,
 
 Device::~Device()
 {
+#if (OPTIX_VERSION >= 90100)
+  m_compilePool.reset();
+#endif
   CU_CHECK_NO_THROW( cuCtxSetCurrent(m_cudaContext) ); // Activate this CUDA context. Not using activate() because this needs a no-throw check.
   CU_CHECK_NO_THROW( cuCtxSynchronize() );             // Make sure everthing running on this CUDA context has finished.
 
@@ -662,9 +672,13 @@ void Device::initDeviceProperties()
   OPTIX_CHECK(m_api.optixDeviceContextSetCacheEnabled(m_optixContext, m_moduleDisableCache ? 0 : 1));
 
   if (m_moduleDisableCache)
+  {
     std::cout << "OptiX device context cache disabled " << std::endl;
+  }
   else
+  {
     std::cout << "OptiX device context cache enabled " << std::endl;
+  }
 
 #if 0
   std::cout << "OPTIX_DEVICE_PROPERTY_RTCORE_VERSION                          = " << m_deviceProperty.rtcoreVersion                      << '\n';
@@ -718,6 +732,45 @@ OptixResult Device::initFunctionTable()
 }
 
 
+#if (OPTIX_VERSION >= 90100)
+std::vector<OptixModule> Device::compileModulesWithTasks(const std::vector<std::vector<char>>& inputs)
+{
+  std::vector<OptixModule> modules(inputs.size(), nullptr);
+  std::vector<OptixModuleCompileState> states(inputs.size());
+  try
+  {
+    if (!m_compilePool)
+    {
+      m_compilePool = std::make_unique<optix::CompileWithTasks::OptixTaskExecutePool>(m_api);
+      m_compilePool->m_threadPool.startPool(NUM_OPTIX_COMPILE_THREADS);
+      m_compilePool->m_maxNumAdditionalTasks = 2;
+    }
+    for (size_t i = 0; i < inputs.size(); ++i)
+    {
+      OptixTask initialTask = nullptr;
+      OPTIX_CHECK(m_api.optixModuleCreateWithTasks(m_optixContext, &m_mco, &m_pco,
+                    inputs[i].data(), inputs[i].size(), nullptr, nullptr, &modules[i], &initialTask));
+      OPTIX_CHECK(m_api.optixModuleGetCompilationState(modules[i], &states[i]));
+      m_compilePool->addTaskAndExecute(initialTask, modules[i], states[i]);
+    }
+    OPTIX_CHECK(m_compilePool->waitForModuleTasks(states.data(), states.size()));
+  }
+  catch (...)
+  {
+    m_compilePool.reset();
+    for (OptixModule module : modules)
+    {
+      if (module)
+      {
+        OPTIX_CHECK_NO_THROW(m_api.optixModuleDestroy(module));
+      }
+    }
+    throw;
+  }
+  return modules;
+}
+#endif
+
 void Device::initPipeline()
 {
   // This functin needs to be called after all MDL materials have been built,
@@ -728,34 +781,32 @@ void Device::initPipeline()
   // Each source file results in one OptixModule.
   std::vector<OptixModule> modules(NUM_MODULE_IDENTIFIERS);
 
-  // Create all modules:
-  for (size_t i = 0; i < m_moduleFilenames.size(); ++i)
+  std::vector<std::vector<char>> inputs;
+  inputs.reserve(m_moduleFilenames.size());
+  for (const std::string& filename : m_moduleFilenames)
   {
-    // Since OptiX 7.5.0 the program input can either be *.ptx source code or *.optixir binary code.
-    // The module filenames are automatically switched between *.ptx or *.optixir extension based on the definition of USE_OPTIX_IR
-    std::vector<char> programData = readData(m_moduleFilenames[i]);
-
-    m_moduleTimer.restart();
-
-#if (OPTIX_VERSION >= 70700)
-    OPTIX_CHECK(m_api.optixModuleCreate(m_optixContext, &m_mco, &m_pco, programData.data(), programData.size(), nullptr, nullptr, &modules[i]));
-    m_moduleTimer.stop();
-    if (m_printTime)
-      std::cout << "Time optixModuleCreate() "
-      << m_moduleFilenames[i] << " s\t"
-      << m_moduleTimer.getTime()
-      << std::endl;
-#else
-    OPTIX_CHECK(m_api.optixModuleCreateFromPTX(m_optixContext, &m_mco, &m_pco, programData.data(), programData.size(), nullptr, nullptr, &modules[i]));
-    m_moduleTimer.stop();
-    if (m_printTime)
-      std::cout << "Time optixModuleCreateFromPTX() "
-      << m_moduleFilenames[i] << " s\t"
-      << m_moduleTimer.getTime()
-      << std::endl;
-#endif
-    m_moduleTimerModuleCreateSum += m_moduleTimer.getTime();
+    inputs.push_back(readData(filename));
   }
+  m_moduleTimer.restart();
+#if (OPTIX_VERSION >= 90100)
+  if (m_compileTasks)
+  {
+    modules = compileModulesWithTasks(inputs);
+  }
+  else
+#endif
+  {
+    for (size_t i = 0; i < inputs.size(); ++i)
+    {
+#if (OPTIX_VERSION >= 70700)
+      OPTIX_CHECK(m_api.optixModuleCreate(m_optixContext, &m_mco, &m_pco, inputs[i].data(), inputs[i].size(), nullptr, nullptr, &modules[i]));
+#else
+      OPTIX_CHECK(m_api.optixModuleCreateFromPTX(m_optixContext, &m_mco, &m_pco, inputs[i].data(), inputs[i].size(), nullptr, nullptr, &modules[i]));
+#endif
+    }
+  }
+  m_moduleTimer.stop();
+  m_moduleTimerModuleCreateSum += m_moduleTimer.getTime();
 
   // Get the OptiX internal module with the intersection program for cubic B-spline curves;
   OptixBuiltinISOptions builtinISOptions = {};
@@ -954,8 +1005,6 @@ void Device::initPipeline()
   m_moduleTimer.restart();
   OPTIX_CHECK(m_api.optixProgramGroupCreate(m_optixContext, programGroupDescriptions.data(), (unsigned int)programGroupDescriptions.size(), &m_pgo, nullptr, nullptr, programGroups.data()));
   m_moduleTimer.stop();
-  if (m_printTime)
-    std::cout << "Time optixProgramGroupCreate() s\t" << m_moduleTimer.getTime() << std::endl;
   m_moduleTimerProgramGroupCreateSum += m_moduleTimer.getTime();
   m_moduleProgramGroupCount++;
 
@@ -965,8 +1014,6 @@ void Device::initPipeline()
   m_moduleTimer.restart();
   OPTIX_CHECK(m_api.optixPipelineCreate(m_optixContext, &m_pco, &m_plo, programGroups.data(), (unsigned int)programGroups.size(), nullptr, nullptr, &m_pipeline));
   m_moduleTimer.stop();
-  if (m_printTime)
-    std::cout << "Time optixPipelineCreate() s\t" << m_moduleTimer.getTime() << std::endl;
   m_moduleTimerPipelineCreateSum += m_moduleTimer.getTime();
   m_modulePipelineCount++;
 
@@ -2218,8 +2265,6 @@ unsigned int Device::appendProgramGroupMDL(const int indexModule, const std::str
   m_moduleTimer.restart();
   OPTIX_CHECK(m_api.optixProgramGroupCreate(m_optixContext, &pgd, 1u, &m_pgo, nullptr, nullptr, &pg));
   m_moduleTimer.stop();
-  if (m_printTime)
-    std::cout << "Time optixProgramGroupCreate() s\t" << m_moduleTimer.getTime() << std::endl;
   m_moduleTimerProgramGroupCreateSum += m_moduleTimer.getTime();
   m_moduleProgramGroupCount++;
 
@@ -2307,13 +2352,27 @@ void Device::compileMaterial(mi::neuraylib::ITransaction* transaction,
   if (indexShader == m_modulesMDL.size())
   {
     OptixModule moduleMDL = {};
-
-#if (OPTIX_VERSION >= 70700)
-    OPTIX_CHECK( m_api.optixModuleCreate(m_optixContext, &m_mco, &m_pco, res.target_code->get_code(), res.target_code->get_code_size(), nullptr, nullptr, &moduleMDL) );
-#else
-    OPTIX_CHECK( m_api.optixModuleCreateFromPTX(m_optixContext, &m_mco, &m_pco, res.target_code->get_code(), res.target_code->get_code_size(), nullptr, nullptr, &moduleMDL) );
+    m_moduleTimer.restart();
+#if (OPTIX_VERSION >= 90100)
+    if (m_compileTasks)
+    {
+      const char* code = res.target_code->get_code();
+      const size_t size = res.target_code->get_code_size();
+      std::vector<std::vector<char>> inputs;
+      inputs.emplace_back(code, code + size);
+      moduleMDL = compileModulesWithTasks(inputs).front();
+    }
+    else
 #endif
-    
+    {
+#if (OPTIX_VERSION >= 70700)
+      OPTIX_CHECK(m_api.optixModuleCreate(m_optixContext, &m_mco, &m_pco, res.target_code->get_code(), res.target_code->get_code_size(), nullptr, nullptr, &moduleMDL));
+#else
+      OPTIX_CHECK(m_api.optixModuleCreateFromPTX(m_optixContext, &m_mco, &m_pco, res.target_code->get_code(), res.target_code->get_code_size(), nullptr, nullptr, &moduleMDL));
+#endif
+    }
+    m_moduleTimer.stop();
+    m_moduleTimerModuleCreateSum += m_moduleTimer.getTime();
     m_modulesMDL.push_back(moduleMDL);
   
     dsc.idxCallInit = appendProgramGroupMDL(indexShader, std::string("__direct_callable__init") + suffix); // The material init function.
@@ -3453,11 +3512,13 @@ void Device::initTextureHandler(std::vector<MaterialMDL*>& materialsMDL)
 
 void Device::printModuleTimings() const
 {
-  if (!m_printTime)
-    return;
-  std::cout << "What\tTime [s]\tCount\t" << std::endl;
-  std::cout << "Time total optixModuleCreate()\t" << m_moduleTimerModuleCreateSum << "\t" << m_moduleFilenames.size() << std::endl;
-  std::cout << "Time total optixProgramGroupCreate()\t" << m_moduleTimerProgramGroupCreateSum << "\t" << m_moduleProgramGroupCount << std::endl;
-  std::cout << "Time total optixPipelineCreate()\t" << m_moduleTimerPipelineCreateSum << "\t" << m_modulePipelineCount << std::endl;
+#if (OPTIX_VERSION >= 90100)
+  const bool tasks = m_compileTasks;
+#else
+  const bool tasks = false;
+#endif
+  const double total = m_moduleTimerModuleCreateSum + m_moduleTimerProgramGroupCreateSum
+                     + m_moduleTimerPipelineCreateSum;
+  std::cout << "Total OptiX compilation time (device " << m_ordinal
+            << ", tasks " << (tasks ? "on" : "off") << "): " << total << " s" << std::endl;
 }
-

@@ -87,6 +87,16 @@ bool Options::parseCommandLine(int argc, char *argv[])
     {
       m_optimize = true;
     }
+    else if (arg == "--compile-tasks")
+    {
+      if (i == argc - 1 || (std::string(argv[i + 1]) != "0" && std::string(argv[i + 1]) != "1"))
+      {
+        std::cerr << "Option '--compile-tasks' requires 0 or 1.\n";
+        printUsage(argv[0]);
+        return false;
+      }
+      m_compileTasks = std::string(argv[++i]) == "1";
+    }
     else if (arg == "-s" || arg == "--system")
     {
       if (i == argc - 1)
@@ -163,6 +173,11 @@ std::string Options::getScene() const
 }
 
 
+bool Options::getCompileTasks() const
+{
+  return m_compileTasks;
+}
+
 void Options::printUsage(const std::string& argv0)
 {
   std::cerr << "\nUsage: " << argv0 << " [options]\n";
@@ -175,6 +190,7 @@ void Options::printUsage(const std::string& argv0)
     "  -o | --optimize          Optimize the assimp scene graph (false)\n"
     "  -s | --system <filename> Filename for system options (empty).\n"
     "  -d | --desc   <filename> Filename for scene description (empty).\n"
+    "  --compile-tasks <0|1>    Compile modules with OptiX tasks (1); ignored below OptiX 9.1.\n"
   "App Keystrokes:\n"
   "  SPACE  Toggles GUI display.\n";
 }

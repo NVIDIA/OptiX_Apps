@@ -87,13 +87,15 @@ bool Options::parseCommandLine(int argc, char *argv[])
     {
       m_optimize = true;
     }
-    else if (arg == "-dc" || arg == "--disablemodulecache")
+    else if (arg == "--compile-tasks")
     {
-      m_disableModuleCache = true;
-    }
-    else if (arg == "-pt" || arg == "--printtime")
-    {
-      m_printTime = true;
+      if (i == argc - 1 || (std::string(argv[i + 1]) != "0" && std::string(argv[i + 1]) != "1"))
+      {
+        std::cerr << "Option '--compile-tasks' requires 0 or 1.\n";
+        printUsage(argv[0]);
+        return false;
+      }
+      m_compileTasks = std::string(argv[++i]) == "1";
     }
     else if (arg == "-s" || arg == "--system")
     {
@@ -175,9 +177,9 @@ bool Options::getDisableModuleCache() const
   return m_disableModuleCache;
 }
 
-bool Options::getPrintTime() const
+bool Options::getCompileTasks() const
 {
-  return m_printTime;
+  return m_compileTasks;
 }
 
 
@@ -193,8 +195,7 @@ void Options::printUsage(const std::string& argv0)
     "  -o | --optimize          Optimize the assimp scene graph (false)\n"
     "  -s | --system <filename> Filename for system options (empty).\n"
     "  -d | --desc   <filename> Filename for scene description (empty).\n"
-    "  -dc | --disablemodulecache Disable cache for programs, program groups, pipelines.\n"
-    "  -pt | --printtime        Print module compilation time.\n"
+    "  --compile-tasks <0|1>    Compile modules with OptiX tasks (1); ignored below OptiX 9.1.\n"
     "App Keystrokes:\n"
   "  SPACE  Toggles GUI display.\n";
 }

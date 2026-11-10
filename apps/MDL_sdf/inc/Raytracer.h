@@ -75,7 +75,7 @@ public:
             const size_t sizeArena,
             const int peerToPeer,
             const bool moduleDisableCache,
-            const bool printTime);
+            const bool compileTasks);
   ~Raytracer();
 
   int matchUUID(const char* uuid);
@@ -185,7 +185,7 @@ private:
   std::vector<mi::base::Handle<mi::neuraylib::ITarget_code const>> m_shaders;
   std::vector<ShaderConfiguration>                                 m_shaderConfigurations;
   bool                                                             m_moduleDisableCache{ false }; // OptiX compilation cache
-  bool                                                             m_printTime{ false }; // OptiX compilation timing print to console
+  bool                                                             m_compileTasks{ true }; // Select task-based OptiX compilation
 };
 
 #endif // RAYTRACER_H

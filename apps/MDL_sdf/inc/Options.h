@@ -48,7 +48,7 @@ public:
   std::string getSystem() const;
   std::string getScene() const;
   bool        getDisableModuleCache() const;
-  bool        getPrintTime() const;
+  bool        getCompileTasks() const;
 
 private:
   void printUsage(const std::string& argv);
@@ -59,7 +59,7 @@ private:
   int         m_mode;
   bool        m_optimize;
   bool        m_disableModuleCache{ false };
-  bool        m_printTime{ false };
+  bool        m_compileTasks{ true };
   std::string m_filenameSystem;
   std::string m_filenameScene;
 };
