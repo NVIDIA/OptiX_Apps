@@ -49,6 +49,7 @@ Options::Options()
   , m_miss(2)
   , m_punctual(true)
   , m_sphereRadiusFraction(0.005f)
+  , m_smokeTest(false)
 {
 }
 
@@ -177,6 +178,10 @@ bool Options::parseCommandLine(int argc, char *argv[])
       }
       m_sphereRadiusFraction = static_cast<float>(std::atof(argv[++i]));
     }
+    else if (arg == "--smoke-test")
+    {
+      m_smokeTest = true;
+    }
     else
     {
       std::cerr << "ERROR: Unknown option '" << arg << "'\n";
@@ -190,7 +195,24 @@ bool Options::parseCommandLine(int argc, char *argv[])
 
   if (m_filename.empty())
   {
-    std::cerr << "WARNING: No --file (-f) argument provided, starting with empty scene.\n(Use drag-and-drop of *.gltf or *.glb files to load asset.)\n";
+    if (m_smokeTest)
+    {
+      std::cerr << "ERROR: --smoke-test requires --file (-f).\n";
+      isInvalidArgument = true;
+    }
+    else
+    {
+      std::cerr << "WARNING: No --file (-f) argument provided, starting with empty scene.\n(Use drag-and-drop of *.gltf or *.glb files to load asset.)\n";
+    }
+  }
+  else if (m_smokeTest)
+  {
+    std::error_code error;
+    if (!std::filesystem::is_regular_file(m_filename, error))
+    {
+      std::cerr << "ERROR: --smoke-test file cannot be read: " << m_filename << '\n';
+      isInvalidArgument = true;
+    }
   }
   
   if (m_widthClient <= 0)
@@ -305,6 +327,11 @@ float Options::getSphereRadiusFraction() const
   return m_sphereRadiusFraction;
 }
 
+bool Options::getSmokeTest() const
+{
+  return m_smokeTest;
+}
+
 // private:
 
 void Options::printUsage(std::string const& argv0)
@@ -324,6 +351,7 @@ void Options::printUsage(std::string const& argv0)
     "  -m | --miss <0|1|2>    Select the miss shader: 0 = null, 1 = white, 2 = environment. (2))\n"
     "  -e | --env <filename>  Filename of a spherical HDR texture. (empty)\n"
     "  -r | --radius <fraction>  Fraction of the scene diameter. (0.005)\n"
+    "       --smoke-test     Render one frame and exit; requires --file.\n"
     "Viewport Interactions:\n"
     "  SPACE       Toggle GUI display.\n"
     "  P           Save image as tonemapped *.png.\n"

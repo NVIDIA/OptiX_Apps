@@ -57,6 +57,7 @@ public:
   std::string           getEnvironment() const;
   // Radius of all the spheres (for glTF points) as fraction of the scene diameter.
   float                 getSphereRadiusFraction() const;
+  bool                  getSmokeTest() const;
 
 private:
   void printUsage(std::string const& argv);
@@ -76,6 +77,7 @@ private:
   int                   m_miss;
   std::string           m_environment;
   float                 m_sphereRadiusFraction;
+  bool                  m_smokeTest;
 };
 
 #endif // OPTIONS_H

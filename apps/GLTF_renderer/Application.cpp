@@ -65,6 +65,26 @@
 
 static const char* CUDA_PROGRAMS_PATH = "./GLTF_renderer_core/";
 
+// Built-in sphere intersection modules must use the same build flags as their GAS.
+static unsigned int getMeshBuildFlags(const bool compact, const bool hasSpheres)
+{
+  unsigned int flags = compact
+    ? OPTIX_BUILD_FLAG_ALLOW_COMPACTION | OPTIX_BUILD_FLAG_PREFER_FAST_TRACE
+    : OPTIX_BUILD_FLAG_ALLOW_UPDATE | OPTIX_BUILD_FLAG_PREFER_FAST_BUILD;
+
+  if (hasSpheres)
+  {
+    // The sphere closest-hit program fetches its center and radius from the GAS.
+    flags |= OPTIX_BUILD_FLAG_ALLOW_RANDOM_VERTEX_ACCESS;
+  }
+  return flags;
+}
+
+static bool usesCompactedGAS(const dev::DeviceMesh& deviceMesh)
+{
+  return deviceMesh.key.idxNode < 0 && deviceMesh.key.idxSkin < 0;
+}
+
 // gltf node's transform
 using GltfTransform = std::variant<fastgltf::TRS, fastgltf::math::fmat4x4>;
 
@@ -337,7 +357,11 @@ Application::Application(GLFWwindow* window,
   }
   catch(std::exception& e)
   {
-    std::cerr << "WARNING: Caught exception in the app constructor: " << e.what() << "\n";
+    if (options.getSmokeTest())
+    {
+      throw;
+    }
+    std::cerr << "WARNING: Can't load the GLTF asset. Exception in the app constructor: " << e.what() << "\n";
   }
   
   initRenderer(true); // First time initialization.
@@ -4171,8 +4195,9 @@ void Application::updateScene(const bool rebuild)
   if (rebuild) // This is a first time scene initialization or scene switch.
   {
     m_instances.clear();
-    // FIXME PERF Without KHR_mesh_gpu_instancing support, there can only be as many instances as there are nodes inside the asset,
-    // and not all nodes have meshes assigned, some can be skeletons. Just use the number of nodes to reserve space for the instances.
+    // Approximate the scene instance count with the glTF node count.
+    // Nodes without supported geometry add none; a node with both triangles
+    // and points adds two. KHR_mesh_gpu_instancing is not supported here. FIXME PERF
     m_instances.reserve(m_asset.nodes.size()); 
 
     m_growMorphWeights.clear();
@@ -4279,21 +4304,13 @@ void Application::updateSkin(const size_t indexNode, const dev::KeyTuple key)
 
   // Now recalculate the mesh vertex attributes with the skin's joint matrices.
 
-  //const int indexMesh = node.indexMesh;
-  const int indexMesh = key.idxHostMesh; // This is the m_hostMesh index.
-  MY_ASSERT(0 <= indexMesh);
-
-  dev::HostMesh& hostMesh = m_hostMeshes[indexMesh];
-
   std::map<dev::KeyTuple, int>::const_iterator it = m_mapKeyTupleToDeviceMeshIndex.find(key);
   MY_ASSERT(it != m_mapKeyTupleToDeviceMeshIndex.end());
   const int indexDeviceMesh = it->second; // Instanced DeviceMesh.
   dev::DeviceMesh& deviceMesh = m_deviceMeshes[indexDeviceMesh];
 
-  for (size_t indexPrimitive = 0; indexPrimitive < hostMesh.primitives.size(); ++indexPrimitive)
+  for (dev::DevicePrimitive& devicePrim : deviceMesh.primitives)
   {
-    dev::DevicePrimitive& devicePrim = deviceMesh.primitives[indexPrimitive];
-
     MY_ASSERT(sizeof(glm::mat4) == 4 * sizeof(float4));
     const size_t sizeInBytesSkinMatrices = skin.matrices.size() * sizeof(glm::mat4);
 
@@ -4504,6 +4521,11 @@ void Application::createDeviceMesh(dev::DeviceMesh& deviceMesh, const dev::KeyTu
 
   for (const dev::HostPrimitive& hostPrim : hostMesh.primitives)
   {
+    if (hostPrim.getPrimitiveType() != key.primitiveType)
+    {
+      continue;
+    }
+
     dev::DevicePrimitive& devicePrim = deviceMesh.primitives.emplace_back();
     devicePrim.setName(hostPrim.getName());
 
@@ -4532,8 +4554,7 @@ void Application::traverseNodeTrafo(const size_t indexNode, glm::mat4 matrix)
 
 void Application::traverseNode(const size_t indexNode, const bool rebuild)
 {
-  // This key maps a tuple of (host-node, skin, mesh) to a DeviceMesh. 
-  // Default is (-1, -1, -1) which is an invalid DeviceMesh key.
+  // This key maps a host mesh, skin, node, and primitive type to a DeviceMesh.
   dev::KeyTuple key;
   
   dev::Node& node = m_nodes[indexNode];
@@ -4558,9 +4579,19 @@ void Application::traverseNode(const size_t indexNode, const bool rebuild)
 
     dev::HostMesh& hostMesh = m_hostMeshes[node.indexMesh]; // This array has been initialized in initMeshes().
 
-    // If the mesh contains TRIANGLE or POINTS data, add an instance to the scene graph.
-    if (!hostMesh.primitives.empty())
+    // OptiX requires every build input in a GAS to have the same primitive type.
+    // A glTF mesh may contain both triangles and points, so give each type its own GAS instance.
+    for (const dev::PrimitiveType primitiveType : {dev::PrimitiveType::Triangles, dev::PrimitiveType::Points})
     {
+      key.primitiveType = primitiveType;
+      if (!std::any_of(hostMesh.primitives.begin(), hostMesh.primitives.end(),
+                       [primitiveType](const dev::HostPrimitive& primitive) {
+                        return primitive.getPrimitiveType() == primitiveType; }))
+      {
+        // primitiveType not found in hostMesh.primitives
+        continue;
+      }
+
       int indexDeviceMesh = -1;
 
       // Iterator for device meshes.
@@ -4825,6 +4856,17 @@ void Application::cleanup()
   }
   m_modules.clear();
 
+  if (m_moduleBuiltinISSphereStatic)
+  {
+    OPTIX_CHECK(m_api.optixModuleDestroy(m_moduleBuiltinISSphereStatic));
+    m_moduleBuiltinISSphereStatic = nullptr;
+  }
+  if (m_moduleBuiltinISSphereDynamic)
+  {
+    OPTIX_CHECK(m_api.optixModuleDestroy(m_moduleBuiltinISSphereDynamic));
+    m_moduleBuiltinISSphereDynamic = nullptr;
+  }
+
   if (m_optixContext)
   {
     OPTIX_CHECK( m_api.optixDeviceContextDestroy(m_optixContext) );
@@ -4967,28 +5009,26 @@ void Application::buildDeviceMeshAccel(const int indexDeviceMesh, const bool reb
   }
 
   // The device mesh key is unique, so it can be used to determine if a DeviceMesh is morphed or skinned during animation.
-  const bool compact = !(0 <= deviceMesh.key.idxNode || 0 <= deviceMesh.key.idxSkin);
+  const bool compact = usesCompactedGAS(deviceMesh);
+  const bool hasSpheres = deviceMesh.key.primitiveType == dev::PrimitiveType::Points;
 
   OptixAccelBuildOptions accelBuildOptions = {};
+  accelBuildOptions.buildFlags = getMeshBuildFlags(compact, hasSpheres);
 
   // When the AS should be compacted, that means it's not changing dynamically with morphing and/or skinning animations.
   if (compact)
   {
     // Non-animated vertex attributes are built to render as fast as possible.
-    accelBuildOptions.buildFlags = OPTIX_BUILD_FLAG_ALLOW_COMPACTION | OPTIX_BUILD_FLAG_PREFER_FAST_TRACE;
-    //accelBuildOptions.buildFlags |= OPTIX_BUILD_FLAG_ALLOW_RANDOM_VERTEX_ACCESS;
     accelBuildOptions.operation  = OPTIX_BUILD_OPERATION_BUILD; // Always rebuild when reaching this.
   }
   else
   {
     // Meshes with animated vertex attributes (during node graph traversal) are built as fast as possible and allow updates.
-    accelBuildOptions.buildFlags = OPTIX_BUILD_FLAG_ALLOW_UPDATE | OPTIX_BUILD_FLAG_PREFER_FAST_BUILD;
-    //accelBuildOptions.buildFlags |= OPTIX_BUILD_FLAG_ALLOW_RANDOM_VERTEX_ACCESS;
     accelBuildOptions.operation  = (rebuild) ? OPTIX_BUILD_OPERATION_BUILD : OPTIX_BUILD_OPERATION_UPDATE;
   }
 
-  // This builds one GAS per DeviceMesh but with build input and SBT hit record per DevicePrimitive (with Triangles mode)
-  // to be able to use different input flags and material indices.
+  // Each DeviceMesh has one GAS, with a build input and SBT hit record per
+  // DevicePrimitive to support different input flags and materials.
 
   MY_ASSERT(m_sceneExtent.isValid());
 
@@ -5338,13 +5378,16 @@ void Application::initPipeline()
     OPTIX_CHECK( m_api.optixModuleCreate(m_optixContext, &m_mco, &m_pco, programData.data(), programData.size(), nullptr, nullptr, &m_modules[i]) );
   }
 
-  // For spheres we need this:
+  // The two GAS build paths use different flags, so each needs a matching
+  // built-in sphere intersection module.
   OptixBuiltinISOptions builtin_is_options = {};
 
   builtin_is_options.usesMotionBlur = m_pco.usesMotionBlur;
   builtin_is_options.builtinISModuleType = OPTIX_PRIMITIVE_TYPE_SPHERE;
-  builtin_is_options.buildFlags = getBuildFlags();
-  OPTIX_CHECK(m_api.optixBuiltinISModuleGet(m_optixContext, &m_mco, &m_pco, &builtin_is_options, &m_moduleBuiltinISSphere));
+  builtin_is_options.buildFlags = getMeshBuildFlags(true, true);
+  OPTIX_CHECK(m_api.optixBuiltinISModuleGet(m_optixContext, &m_mco, &m_pco, &builtin_is_options, &m_moduleBuiltinISSphereStatic));
+  builtin_is_options.buildFlags = getMeshBuildFlags(false, true);
+  OPTIX_CHECK(m_api.optixBuiltinISModuleGet(m_optixContext, &m_mco, &m_pco, &builtin_is_options, &m_moduleBuiltinISSphereDynamic));
 
   // TODO the same for curves.
 
@@ -5415,23 +5458,38 @@ void Application::initPipeline()
   pgd->hitgroup.moduleAH = m_modules[MODULE_ID_HIT];
   pgd->hitgroup.entryFunctionNameAH = "__anyhit__shadow";
 
-  //  SPHERES: The hit records for the radiance ray.
-  pgd = &programGroupDescriptions[PGID_HIT_RADIANCE_SPHERES];
+  // SPHERES: Separate hit groups for static and animated GAS build flags.
+  pgd = &programGroupDescriptions[PGID_HIT_RADIANCE_SPHERES_STATIC];
   pgd->kind  = OPTIX_PROGRAM_GROUP_KIND_HITGROUP;
   pgd->flags = OPTIX_PROGRAM_GROUP_FLAGS_NONE;
   pgd->hitgroup.moduleCH            = m_modules[MODULE_ID_HIT];
   pgd->hitgroup.entryFunctionNameCH = "__closesthit__radiance_sphere";
   pgd->hitgroup.moduleAH            = m_modules[MODULE_ID_HIT];
   pgd->hitgroup.entryFunctionNameAH = "__anyhit__radiance_sphere";
-  pgd->hitgroup.moduleIS = m_moduleBuiltinISSphere;
-  pgd->hitgroup.entryFunctionNameIS = 0;
+  pgd->hitgroup.moduleIS = m_moduleBuiltinISSphereStatic;
 
-  // SPHERES: The hit records for the shadow ray.
-  pgd = &programGroupDescriptions[PGID_HIT_SHADOW_SPHERES];
+  pgd = &programGroupDescriptions[PGID_HIT_SHADOW_SPHERES_STATIC];
   pgd->kind = OPTIX_PROGRAM_GROUP_KIND_HITGROUP;
   pgd->flags = OPTIX_PROGRAM_GROUP_FLAGS_NONE;
   pgd->hitgroup.moduleAH = m_modules[MODULE_ID_HIT];
   pgd->hitgroup.entryFunctionNameAH = "__anyhit__shadow_sphere";
+  pgd->hitgroup.moduleIS = m_moduleBuiltinISSphereStatic;
+
+  pgd = &programGroupDescriptions[PGID_HIT_RADIANCE_SPHERES_DYNAMIC];
+  pgd->kind  = OPTIX_PROGRAM_GROUP_KIND_HITGROUP;
+  pgd->flags = OPTIX_PROGRAM_GROUP_FLAGS_NONE;
+  pgd->hitgroup.moduleCH            = m_modules[MODULE_ID_HIT];
+  pgd->hitgroup.entryFunctionNameCH = "__closesthit__radiance_sphere";
+  pgd->hitgroup.moduleAH            = m_modules[MODULE_ID_HIT];
+  pgd->hitgroup.entryFunctionNameAH = "__anyhit__radiance_sphere";
+  pgd->hitgroup.moduleIS = m_moduleBuiltinISSphereDynamic;
+
+  pgd = &programGroupDescriptions[PGID_HIT_SHADOW_SPHERES_DYNAMIC];
+  pgd->kind = OPTIX_PROGRAM_GROUP_KIND_HITGROUP;
+  pgd->flags = OPTIX_PROGRAM_GROUP_FLAGS_NONE;
+  pgd->hitgroup.moduleAH = m_modules[MODULE_ID_HIT];
+  pgd->hitgroup.entryFunctionNameAH = "__anyhit__shadow_sphere";
+  pgd->hitgroup.moduleIS = m_moduleBuiltinISSphereDynamic;
   
   // TODO the same for curves
 
@@ -5568,6 +5626,11 @@ void Application::initSBT()
       //std::cout << "Instance " << instance.indexDeviceMesh << std::endl;
 
       const dev::DeviceMesh& deviceMesh = m_deviceMeshes[instance.indexDeviceMesh];
+      const bool compact = usesCompactedGAS(deviceMesh);
+      const ProgramGroupId sphereRadianceGroup = compact
+        ? PGID_HIT_RADIANCE_SPHERES_STATIC : PGID_HIT_RADIANCE_SPHERES_DYNAMIC;
+      const ProgramGroupId sphereShadowGroup = compact
+        ? PGID_HIT_SHADOW_SPHERES_STATIC : PGID_HIT_SHADOW_SPHERES_DYNAMIC;
 
       for (const dev::DevicePrimitive& devicePrim : deviceMesh.primitives)
       {
@@ -5625,7 +5688,7 @@ void Application::initSBT()
         }
         else if (devicePrim.getPrimitiveType() == dev::PrimitiveType::Points)
         {
-          OPTIX_CHECK(m_api.optixSbtRecordPackHeader(m_programGroups[PGID_HIT_RADIANCE_SPHERES], &rec));
+          OPTIX_CHECK(m_api.optixSbtRecordPackHeader(m_programGroups[sphereRadianceGroup], &rec));
           //OPTIX_CHECK(m_api.optixSbtRecordPackHeader(m_programGroups[PGID_HIT_RADIANCE_TRIANGLES], &rec));
           //std::cout << "[POINTS] optixSbtRecordPackHeader PGID_HIT_RADIANCE_SPHERES" << std::endl;
 
@@ -5664,7 +5727,7 @@ void Application::initSBT()
 
           hitGroupRecords.push_back(rec); // radiance ray - spheres
 
-          OPTIX_CHECK(m_api.optixSbtRecordPackHeader(m_programGroups[PGID_HIT_SHADOW_SPHERES], &rec));
+          OPTIX_CHECK(m_api.optixSbtRecordPackHeader(m_programGroups[sphereShadowGroup], &rec));
           //OPTIX_CHECK(m_api.optixSbtRecordPackHeader(m_programGroups[PGID_HIT_SHADOW_TRIANGLES], &rec));
           //std::cout << "[POINTS] optixSbtRecordPackHeader PGID_HIT_SHADOW_SPHERES" << std::endl;
 
@@ -5730,6 +5793,11 @@ void Application::updateSBT()
   for (const dev::Instance& instance : m_instances)
   {
     const dev::DeviceMesh& deviceMesh = m_deviceMeshes[instance.indexDeviceMesh];
+    const bool compact = usesCompactedGAS(deviceMesh);
+    const ProgramGroupId sphereRadianceGroup = compact
+      ? PGID_HIT_RADIANCE_SPHERES_STATIC : PGID_HIT_RADIANCE_SPHERES_DYNAMIC;
+    const ProgramGroupId sphereShadowGroup = compact
+      ? PGID_HIT_SHADOW_SPHERES_STATIC : PGID_HIT_SHADOW_SPHERES_DYNAMIC;
 
     for (const dev::DevicePrimitive& devicePrim : deviceMesh.primitives)
     {
@@ -5768,7 +5836,7 @@ void Application::updateSBT()
       else if (devicePrim.getPrimitiveType() == dev::PrimitiveType::Points)
       {
         //std::cout << "\toptixSbtRecordPackHeader SPHERES " << devicePrim.name << std::endl;
-        OPTIX_CHECK(m_api.optixSbtRecordPackHeader(m_programGroups[PGID_HIT_RADIANCE_SPHERES], &rec));
+        OPTIX_CHECK(m_api.optixSbtRecordPackHeader(m_programGroups[sphereRadianceGroup], &rec));
 
         GeometryData::SphereMesh pointMesh = {};
 
@@ -5814,7 +5882,7 @@ void Application::updateSBT()
       }
       else
       {
-        OPTIX_CHECK(m_api.optixSbtRecordPackHeader(m_programGroups[PGID_HIT_SHADOW_SPHERES], &rec));
+        OPTIX_CHECK(m_api.optixSbtRecordPackHeader(m_programGroups[sphereShadowGroup], &rec));
       }
         
       hitGroupRecords.push_back(rec); // shadow ray
@@ -5958,11 +6026,17 @@ void Application::updateVariant()
     {
       dev::HostMesh& hostMesh = m_hostMeshes[deviceMesh.key.idxHostMesh];
 
-      // Migrate all current material settings to the device mesh using this host mesh.
-      for (size_t i = 0; i < hostMesh.primitives.size(); ++i)
+      // Device meshes contain one primitive type and preserve host primitive order.
+      size_t indexDevicePrim = 0;
+      for (const dev::HostPrimitive& hostPrim : hostMesh.primitives)
       {
-        deviceMesh.primitives[i].currentMaterial = hostMesh.primitives[i].currentMaterial;
+        if (hostPrim.getPrimitiveType() == deviceMesh.key.primitiveType)
+        {
+          MY_ASSERT(indexDevicePrim < deviceMesh.primitives.size());
+          deviceMesh.primitives[indexDevicePrim++].currentMaterial = hostPrim.currentMaterial;
+        }
       }
+      MY_ASSERT(indexDevicePrim == deviceMesh.primitives.size());
 
       deviceMesh.isDirty = hostMesh.isDirty;
     }
@@ -6522,7 +6596,6 @@ unsigned int Application::getBuildFlags()const
   unsigned int flags = OPTIX_BUILD_FLAG_ALLOW_UPDATE;
   // Prefer fast trace when there are no animations, otherwise prefer fast build.
   flags |= (m_animations.empty()) ? OPTIX_BUILD_FLAG_PREFER_FAST_TRACE : OPTIX_BUILD_FLAG_PREFER_FAST_BUILD;
-  // accelBuildOptions.buildFlags |= OPTIX_BUILD_FLAG_ALLOW_RANDOM_VERTEX_ACCESS;
   return flags;
 }
 

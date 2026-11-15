@@ -36,11 +36,14 @@
 #include <IL/il.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <stdexcept>
 
 
 static Application* g_app = nullptr;
+static constexpr char WINDOW_TITLE[] = "GLTF_renderer - Copyright (c) 2025 NVIDIA Corporation";
 
 static void error_callback(int error, const char* description)
 {
@@ -66,7 +69,12 @@ int runApp(Options const& options)
 
   //glfwWindowHint(GLFW_DECORATED, windowBorder);
 
-  GLFWwindow* window = glfwCreateWindow(widthClient, heightClient, "GLTF_renderer - Copyright (c) 2025 NVIDIA Corporation", NULL, NULL);
+  if (options.getSmokeTest())
+  {
+    glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+  }
+
+  GLFWwindow* window = glfwCreateWindow(widthClient, heightClient, WINDOW_TITLE, NULL, NULL);
   if (!window)
   {
     error_callback(APP_ERROR_CREATE_WINDOW, "glfwCreateWindow() failed.");
@@ -88,10 +96,27 @@ int runApp(Options const& options)
   g_app = new Application(window, options);
   utils::Timer timeRender;
 
+  if (options.getSmokeTest())
+  {
+    glfwGetFramebufferSize(window, &widthClient, &heightClient);
+    g_app->reshape(widthClient, heightClient);
+    if (!g_app->render())
+    {
+      throw std::runtime_error("Smoke test did not render an image.");
+    }
+    g_app->update();
+    delete g_app;
+    g_app = nullptr;
+    ilShutDown();
+    glfwDestroyWindow(window);
+    return APP_EXIT_SUCCESS;
+  }
+
   //
   // Main loop
   //
-
+  double fpsIntervalStart = glfwGetTime();
+  unsigned int fpsFrameCount = 0;
   while (!glfwWindowShouldClose(window))
   {
     glfwPollEvents(); // Render continuously.
@@ -128,6 +153,18 @@ int runApp(Options const& options)
       const auto milliseconds = timeRender.getElapsedMilliseconds();
 
       g_app->setBenchmarkValue(1000.0f / milliseconds); // Convert ms/frame to frames/second.
+    }
+
+    ++fpsFrameCount;
+    const double now = glfwGetTime();
+    const double elapsed = now - fpsIntervalStart;
+    if (elapsed >= 1.0)
+    {
+      char title[128];
+      std::snprintf(title, sizeof(title), "%s | %.1f FPS", WINDOW_TITLE, fpsFrameCount / elapsed);
+      glfwSetWindowTitle(window, title);
+      fpsFrameCount = 0;
+      fpsIntervalStart = now;
     }
 
     // Instead of glfwPollEvents() this would only render when an event is happening.
@@ -170,6 +207,11 @@ int main(int argc, char *argv[])
   }
 
   glfwTerminate();
+
+  if (options.getSmokeTest() && result == APP_EXIT_SUCCESS)
+  {
+    std::cout << "GLTF_SMOKE_TEST_OK" << std::endl;
+  }
 
   return result;
 }

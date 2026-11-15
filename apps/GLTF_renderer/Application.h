@@ -180,9 +180,15 @@ enum ProgramGroupId
   PGID_HIT_RADIANCE_TRIANGLES,
   PGID_HIT_SHADOW_TRIANGLES,
 
-  // Hit records for spheres:
-  PGID_HIT_RADIANCE_SPHERES,
-  PGID_HIT_SHADOW_SPHERES,
+  // Static spheres have a compacted GAS whose centers stay fixed after the
+  // build; their instance transforms may still animate. Dynamic spheres use
+  // an updateable GAS when morph weights or skinning can change the centers.
+  // The GAS build flags differ, so each path needs matching OptiX built-in
+  // sphere intersection modules and hit groups.
+  PGID_HIT_RADIANCE_SPHERES_STATIC,
+  PGID_HIT_SHADOW_SPHERES_STATIC,
+  PGID_HIT_RADIANCE_SPHERES_DYNAMIC,
+  PGID_HIT_SHADOW_SPHERES_DYNAMIC,
 
   // Direct Callables (light sampling)
   // Area lights: 
@@ -362,7 +368,7 @@ private:
 
   void updateFonts();
 
-  /// flags for accelBuild
+  /// Build flags for the instance acceleration structure.
   unsigned int getBuildFlags() const;
 
   // Move camera (on keyboard input)
@@ -567,7 +573,8 @@ private:
 
   std::vector<std::string>       m_moduleFilenames;
   std::vector<OptixModule>       m_modules;
-  OptixModule                    m_moduleBuiltinISSphere;
+  OptixModule                    m_moduleBuiltinISSphereStatic = nullptr;
+  OptixModule                    m_moduleBuiltinISSphereDynamic = nullptr;
   std::vector<OptixProgramGroup> m_programGroups;
 
   OptixPipeline m_pipeline = 0;

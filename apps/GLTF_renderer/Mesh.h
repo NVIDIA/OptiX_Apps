@@ -361,14 +361,17 @@ public:
     bool operator<(const KeyTuple& rhs) const
     {
       // This is ordered from most to least often changing indices inside keys.
-      return (idxHostMesh <  rhs.idxHostMesh) ||                                                  // Most often different meshes.
-             (idxHostMesh == rhs.idxHostMesh && idxSkin <  rhs.idxSkin) ||                        // The same mesh with different skin nodes.
-             (idxHostMesh == rhs.idxHostMesh && idxSkin == rhs.idxSkin && idxNode < rhs.idxNode); // The same mesh and skin with different morph weights.
+      return (idxHostMesh <  rhs.idxHostMesh) ||
+             (idxHostMesh == rhs.idxHostMesh && idxSkin < rhs.idxSkin) ||
+             (idxHostMesh == rhs.idxHostMesh && idxSkin == rhs.idxSkin && idxNode < rhs.idxNode) ||
+             (idxHostMesh == rhs.idxHostMesh && idxSkin == rhs.idxSkin && idxNode == rhs.idxNode &&
+              primitiveType < rhs.primitiveType);
     }
 
     int idxHostMesh = -1; // The mesh index on the node.
     int idxSkin = -1;     // The skin index on the node.
     int idxNode = -1;     // The node index when it contains morph weights.
+    PrimitiveType primitiveType = Undefined; // One GAS can contain only one OptiX build input type.
   };
 
 
@@ -419,7 +422,7 @@ public:
 
     bool isDirty; // true when the GAS needs to be rebuilt.
 
-    /// If this vector is not empty, there are triangle primitives inside the mesh.
+    /// All primitives in a DeviceMesh have the same OptiX build input type.
     std::vector<dev::DevicePrimitive> primitives;
   };
 
