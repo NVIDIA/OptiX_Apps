@@ -385,7 +385,7 @@ macro(optix_toolkit_build)
       endif()
       # OTK 1.3.0's ShaderUtil header file set omits the implementation headers
       # included by its public self-intersection avoidance interface.
-      file(INSTALL DIRECTORY "${OTK_SOURCE_DIR}/ShaderUtil/include/OptiXToolkit/ShaderUtil/SelfIntersectionAvoidance"
+      file(COPY "${OTK_SOURCE_DIR}/ShaderUtil/include/OptiXToolkit/ShaderUtil/SelfIntersectionAvoidance"
         DESTINATION "${otk_config_install_dir}/include/OptiXToolkit/ShaderUtil")
       foreach(otk_file include/OptiXToolkit/CuOmmBaking/CuOmmBaking.h lib/OptiXToolkit/CuOmmBaking.lib)
         if (NOT EXISTS "${otk_config_install_dir}/${otk_file}")
