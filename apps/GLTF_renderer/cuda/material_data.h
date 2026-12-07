@@ -40,6 +40,7 @@
 #define FLAG_KHR_MATERIALS_ANISOTROPY   0x00000020u
 #define FLAG_KHR_MATERIALS_SHEEN        0x00000040u
 #define FLAG_KHR_MATERIALS_IRIDESCENCE  0x00000080u
+#define FLAG_KHR_MATERIALS_SCATTER      0x00000100u
 
 
 struct MaterialData
@@ -127,6 +128,13 @@ struct MaterialData
   //Texture thicknessTexture; // FIXME Can't really use this reliably inside a raytracer.
   float   attenuationDistance = RT_DEFAULT_MAX; // Default is +Inf. Must not be 0.0f!
   float3  attenuationColor = { 1.0f, 1.0f, 1.0f }; // That means no volume absorption.
+
+  // KHR_materials_scatter (draft). Color is the multi-scatter albedo, not sigma_s.
+  float   scatterStrengthFactor = 0.0f;
+  Texture scatterStrengthTexture;
+  float3  multiscatterColorFactor = { 1.0f, 1.0f, 1.0f };
+  Texture multiscatterColorTexture;
+  float   scatterAnisotropy = 0.0f;
 
   // KHR_materials_clearcoat
   float   clearcoatFactor = 0.0f;

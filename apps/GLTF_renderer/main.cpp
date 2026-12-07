@@ -36,14 +36,35 @@
 #include <IL/il.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstdint>
 #include <cstring>
+#include <iomanip>
+#include <sstream>
 #include <stdexcept>
+#include <vector>
 
 
 static Application* g_app = nullptr;
-static constexpr char WINDOW_TITLE[] = "GLTF_renderer - Copyright (c) 2025 NVIDIA Corporation";
+static constexpr char WINDOW_TITLE[] = "GLTF_renderer - (C) 2026 NVIDIA";
+
+static std::string getWindowTitle(const std::filesystem::path& assetPath, double fps = -1.0)
+{
+  std::ostringstream title;
+  title << WINDOW_TITLE;
+  const std::string filename = assetPath.filename().u8string();
+  if (!filename.empty())
+  {
+    title << " | " << filename;
+  }
+  if (0.0 <= fps)
+  {
+    title << " | " << std::fixed << std::setprecision(1) << fps << " FPS";
+  }
+  return title.str();
+}
 
 static void error_callback(int error, const char* description)
 {
@@ -74,7 +95,8 @@ int runApp(Options const& options)
     glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
   }
 
-  GLFWwindow* window = glfwCreateWindow(widthClient, heightClient, WINDOW_TITLE, NULL, NULL);
+  const std::string initialTitle = getWindowTitle(options.getFilename());
+  GLFWwindow* window = glfwCreateWindow(widthClient, heightClient, initialTitle.c_str(), NULL, NULL);
   if (!window)
   {
     error_callback(APP_ERROR_CREATE_WINDOW, "glfwCreateWindow() failed.");
@@ -105,6 +127,98 @@ int runApp(Options const& options)
       throw std::runtime_error("Smoke test did not render an image.");
     }
     g_app->update();
+    glActiveTexture(GL_TEXTURE0);
+    GLint hdrTexture = 0;
+    GLint widthHDR = 0;
+    GLint heightHDR = 0;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &hdrTexture);
+    glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &widthHDR);
+    glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &heightHDR);
+    if (hdrTexture == 0 || widthHDR <= 0 || heightHDR <= 0 || widthClient <= 0 || heightClient <= 0)
+    {
+      throw std::runtime_error("Smoke test cannot read the HDR texture or framebuffer.");
+    }
+
+    // Print a hash of the HDR image used for PNG/HDR exports so identical smoke
+    // test runs with and without --triangle-edges can be compared. Compute it
+    // before toggling the viewport overlay in the checks below.
+    const size_t countHDR = static_cast<size_t>(widthHDR) * heightHDR * 4;
+    std::vector<float> hdrBefore(countHDR);
+    glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_FLOAT, hdrBefore.data());
+    for (float value : hdrBefore)
+    {
+      if (!std::isfinite(value) || value < 0.0f)
+      {
+        throw std::runtime_error("Smoke test produced invalid HDR radiance.");
+      }
+    }
+    const unsigned char* hdrBytes = reinterpret_cast<const unsigned char*>(hdrBefore.data());
+    std::uint64_t hdrHash = 14695981039346656037ull;
+    for (size_t i = 0; i < countHDR * sizeof(float); ++i)
+    {
+      hdrHash ^= hdrBytes[i];
+      hdrHash *= 1099511628211ull;
+    }
+    std::cout << "GLTF_SMOKE_HDR_HASH " << std::hex << hdrHash << std::dec << '\n';
+    double mean[3] = {};
+    for (size_t i = 0; i < countHDR; i += 4)
+    {
+      for (size_t c = 0; c < 3; ++c)
+      {
+        mean[c] += hdrBefore[i + c];
+      }
+    }
+    const double pixels = double(widthHDR) * heightHDR;
+    std::cout << "GLTF_SMOKE_HDR_MEAN " << mean[0] / pixels << ' ' << mean[1] / pixels << ' ' << mean[2] / pixels << '\n';
+
+    if (options.getTriangleEdges())
+    {
+      // Capture the same HDR texture used by PNG/HDR saving before exercising
+      // the display-only overlay. No second beauty sample is rendered.
+      std::vector<float> hdrAfter(countHDR);
+
+      const size_t countPixels = static_cast<size_t>(widthClient) * heightClient;
+      std::vector<unsigned char> shaded(countPixels * 4);
+      std::vector<unsigned char> overlay(countPixels * 4);
+      glReadBuffer(GL_BACK);
+      g_app->setTriangleEdgesEnabled(false);
+      g_app->display();
+      glReadPixels(0, 0, widthClient, heightClient, GL_RGBA, GL_UNSIGNED_BYTE, shaded.data());
+      g_app->setTriangleEdgesEnabled(true);
+      g_app->display();
+      glReadPixels(0, 0, widthClient, heightClient, GL_RGBA, GL_UNSIGNED_BYTE, overlay.data());
+
+      glActiveTexture(GL_TEXTURE0);
+      glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(hdrTexture));
+      glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_FLOAT, hdrAfter.data());
+      if (std::memcmp(hdrBefore.data(), hdrAfter.data(), countHDR * sizeof(float)) != 0)
+      {
+        throw std::runtime_error("Triangle edge display changed the HDR image used by exports.");
+      }
+
+      size_t changedPixels = 0;
+      for (size_t i = 0; i < countPixels; ++i)
+      {
+        if (std::memcmp(shaded.data() + i * 4, overlay.data() + i * 4, 4) != 0)
+        {
+          ++changedPixels;
+        }
+      }
+      // Point-only assets legitimately have no triangle edge pixels.
+      std::cout << "GLTF_TRIANGLE_EDGES_CHANGED_PIXELS " << changedPixels << '\n';
+    }
+    else
+    {
+      g_app->display();
+    }
+    g_app->guiNewFrame();
+    g_app->guiWindow();
+    g_app->guiRender();
+    const GLenum displayError = glGetError();
+    if (displayError != GL_NO_ERROR)
+    {
+      throw std::runtime_error("Smoke test OpenGL display error: " + std::to_string(displayError));
+    }
     delete g_app;
     g_app = nullptr;
     ilShutDown();
@@ -160,9 +274,8 @@ int runApp(Options const& options)
     const double elapsed = now - fpsIntervalStart;
     if (elapsed >= 1.0)
     {
-      char title[128];
-      std::snprintf(title, sizeof(title), "%s | %.1f FPS", WINDOW_TITLE, fpsFrameCount / elapsed);
-      glfwSetWindowTitle(window, title);
+      const std::string title = getWindowTitle(g_app->getAssetPath(), fpsFrameCount / elapsed);
+      glfwSetWindowTitle(window, title.c_str());
       fpsFrameCount = 0;
       fpsIntervalStart = now;
     }

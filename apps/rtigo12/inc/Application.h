@@ -256,6 +256,7 @@ private:
   std::string getDateTime();
   void convertPath(std::string& path);
   void convertPath(char* path);
+  void updateWindowTitle(const double fps);
   static void printFPS(const int iterationIndex, const double seconds, const double fps);
   static float getFontScale();
   void updateFonts();
@@ -263,6 +264,7 @@ private:
 private:
   GLFWwindow* m_window;
   bool        m_isValid;
+  std::string m_sceneFilename;
 
   GuiState m_guiState;
   bool     m_isVisibleGUI;

@@ -50,6 +50,7 @@ Options::Options()
   , m_punctual(true)
   , m_sphereRadiusFraction(0.005f)
   , m_smokeTest(false)
+  , m_triangleEdges(false)
 {
 }
 
@@ -181,6 +182,10 @@ bool Options::parseCommandLine(int argc, char *argv[])
     else if (arg == "--smoke-test")
     {
       m_smokeTest = true;
+    }
+    else if (arg == "--triangle-edges")
+    {
+      m_triangleEdges = true;
     }
     else
     {
@@ -332,6 +337,11 @@ bool Options::getSmokeTest() const
   return m_smokeTest;
 }
 
+bool Options::getTriangleEdges() const
+{
+  return m_triangleEdges;
+}
+
 // private:
 
 void Options::printUsage(std::string const& argv0)
@@ -352,6 +362,7 @@ void Options::printUsage(std::string const& argv0)
     "  -e | --env <filename>  Filename of a spherical HDR texture. (empty)\n"
     "  -r | --radius <fraction>  Fraction of the scene diameter. (0.005)\n"
     "       --smoke-test     Render one frame and exit; requires --file.\n"
+    "       --triangle-edges Start with triangle edges enabled in the viewport only.\n"
     "Viewport Interactions:\n"
     "  SPACE       Toggle GUI display.\n"
     "  P           Save image as tonemapped *.png.\n"

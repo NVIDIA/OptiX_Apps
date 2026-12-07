@@ -55,6 +55,9 @@
 // 1 == All debug features enabled. Code generated with full debug info. (Really only for debugging, big performance hit!)
 #define USE_DEBUG_EXCEPTIONS 0
 
+// Sample lights at volume vertices and combine them with phase sampling.
+#define USE_VOLUME_NEE 1
+
 // 0 == Disable clock() usage and time view display.
 // 1 == Enable clock() usage and time view display.
 #define USE_TIME_VIEW 0

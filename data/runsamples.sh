@@ -53,6 +53,7 @@
 ./MDL_renderer -s system_mdl_vMaterials_2.4.txt -d scene_mdl_vMaterials_2.4.txt
 
 ./mdl_sdf -s system_mdl_demo.txt -d scene_mdl_demo.txt
+# ./mdl_sdf -s system_mdl_demo.txt -d scene_mdl_demo.txt --compile-tasks 0
 
 ./intro_runtime
 ./intro_motion_blur
@@ -64,11 +65,17 @@
 # model configurations.
 
 ./MDL_renderer -s system_mdl_hair.txt -d scene_mdl_hair.txt
+# ./MDL_renderer -s system_mdl_hair.txt -d scene_mdl_hair.txt --compile-tasks 0
 
 
 # gltf renderer:  assuming the app is in the optix_apps/build/bin folder!
 
 ./GLTF_renderer -f "Buggy.gltf"
+
+# SSS dragon asset (draft KHR_materials_scatter):
+# https://github.com/ErfanMo77/gltf-research-scenes/blob/main/scenes/sss-dragon/gltf/sss_dragon_extended.gltf
+# Download the scene with its referenced resources and adjust the path as needed.
+# ./GLTF_renderer -f "sss-dragon/gltf/sss_dragon_extended.gltf"
 
 # aoshimapier point cloud, you need to download the GLTF file from 
 # https://sketchfab.com/3d-models/aoshima-pier-point-cloud-9b8a296659274a39a054ca3408145a1b

@@ -72,6 +72,11 @@
 @REM Buggy model https://github.com/KhronosGroup/glTF-Sample-Models/tree/main/2.0/Buggy/glTF
 .\GLTF_renderer -f "Buggy.gltf"
 
+@REM SSS dragon asset (draft KHR_materials_scatter):
+@REM https://github.com/ErfanMo77/gltf-research-scenes/blob/main/scenes/sss-dragon/gltf/sss_dragon_extended.gltf
+@REM Download the scene with its referenced resources and adjust the path as needed.
+@REM .\GLTF_renderer -f "sss-dragon\gltf\sss_dragon_extended.gltf"
+
 @REM aoshimapier point cloud, you need to download the GLTF file from 
 @REM https://sketchfab.com/3d-models/aoshima-pier-point-cloud-9b8a296659274a39a054ca3408145a1b
 @REM This scene has per-point normals, so the lighting is not intuitive.

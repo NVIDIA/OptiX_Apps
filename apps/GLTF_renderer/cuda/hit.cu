@@ -29,6 +29,9 @@
 
 #include "launch_parameters.h"
 #include "per_ray_data.h"
+#include "scatter.h"
+#include "scatter_surface.h"
+#include "volume_transport.h"
 #include "hit_group_data.h"
 #include "transform.h"
 #include "shader_common.h"
@@ -57,6 +60,7 @@ enum EnumLobes
   LOBE_METAL_REFLECTION,
   LOBE_SHEEN_REFLECTION,
   LOBE_CLEARCOAT_REFLECTION,
+  LOBE_DIFFUSE_SCATTER,
 
   NUM_LOBES
 };
@@ -91,6 +95,9 @@ struct __align__(8) State
   float occlusion;
 
   float transmission; 
+  float scatterStrength;
+  float3 multiscatterColor;
+  float scatterAnisotropy;
 
   float3 emission;
   float3 baseColor;
@@ -283,6 +290,18 @@ void initializeStateEpilogue(State& state, const MaterialData& material, LocalVa
     transmission *= sampleTexture<float4>(material.transmissionTexture, vars.texcoord[material.transmissionTexture.index]).x;
   }
   state.transmission = transmission;
+
+  state.scatterStrength = material.scatterStrengthFactor;
+  if (material.scatterStrengthTexture)
+  {
+    state.scatterStrength *= sampleTexture<float4>(material.scatterStrengthTexture, vars.texcoord[material.scatterStrengthTexture.index]).w;
+  }
+  state.multiscatterColor = material.multiscatterColorFactor;
+  if (material.multiscatterColorTexture)
+  {
+    state.multiscatterColor *= make_float3(sampleTexture<float4>(material.multiscatterColorTexture, vars.texcoord[material.multiscatterColorTexture.index]));
+  }
+  state.scatterAnisotropy = material.scatterAnisotropy;
 
   // KHR_materials_specular
   float specularFactor = material.specularFactor;
@@ -1395,6 +1414,41 @@ __forceinline__ __device__ float3 brdf_sheen_eval(State& state)
 }
 
 
+// Sample the thin-walled scattering lobe: transmit with probability
+// (1 + scatterAnisotropy) / 2, otherwise reflect, then cosine-sample that
+// hemisphere about the shading normal. The hemisphere probability is included
+// in the PDF, so BSDF * cosine / PDF reduces to tint. Reject directions that
+// fall on the wrong side of the geometric normal.
+// See the draft KHR_materials_scatter specs.
+__forceinline__ __device__ void bsdf_scatter_sample(State& state,
+                                                    float u,
+                                                    float3 tint)
+{
+  const float forward = 0.5f * (1.0f + state.scatterAnisotropy);
+  const bool transmit = u < forward;
+  const float sign = transmit ? -1.0f : 1.0f;
+  unitSquareToCosineHemisphere(state.xi, state.N * sign, state.k2, state.pdf);
+  state.pdf *= transmit ? forward : 1.0f - forward;
+  state.bsdf_over_pdf = tint;
+  state.typeEvent = (dot(state.k2, state.Ng) * sign > 0.0f)
+    ? (transmit ? BSDF_EVENT_DIFFUSE_TRANSMISSION : BSDF_EVENT_DIFFUSE_REFLECTION) : BSDF_EVENT_ABSORB;
+}
+
+// Evaluate the same thin-walled diffuse mixture as bsdf_scatter_sample().
+// The outgoing shading-normal cosine selects reflection or transmission and
+// its probability. Store the cosine-weighted mixture PDF, or zero when the
+// shading and geometric normals disagree about the outgoing hemisphere.
+// Return BSDF * abs(cosine), which equals tint * PDF for this mixture.
+// See the draft KHR_materials_scatter specs.
+__forceinline__ __device__ float3 bsdf_scatter_eval(State& state,
+                                                    float3 tint)
+{
+  const float cosine = dot(state.k2, state.N);
+  const float fraction = 0.5f * (1.0f + (cosine < 0.0f ? state.scatterAnisotropy : -state.scatterAnisotropy));
+  state.pdf = dot(state.k2, state.Ng) * cosine > 0.0f ? fabsf(cosine) * M_1_PIf * fraction : 0.0f;
+  return tint * state.pdf;
+}
+
 // CH for radiance rays, triangles, spheres.
 // This shader handles every supported feature of the renderer.
 // Recursive: shoots a shadow ray.
@@ -1410,13 +1464,21 @@ __forceinline__ __device__ void chRadiance()
 
   PerRayData* thePrd = mergePointer(optixGetPayload_0(), optixGetPayload_1());
 
-  thePrd->flags |= FLAG_HIT; // Required to distinguish surface hits from random walk miss.
-
-  thePrd->distance = optixGetRayTmax(); // Return the current path segment distance
+  const float hitDistance = optixGetRayTmax();
+  if ((thePrd->flags & FLAG_VOLUME_SCATTERING) && thePrd->distance < double(hitDistance))
+  {
+    // The visibility bound can be larger than an unrepresentably short sample.
+    // Scatter at the original distance, without shading the later surface.
+    stepVolume(thePrd);
+    return;
+  }
+  thePrd->flags |= FLAG_HIT;
+  thePrd->distance = double(hitDistance);
   
   // PRECISION Calculate this from the object space vertex positions and transform to world for better accuracy when needed.
   // Same as: thePrd->pos = optixGetWorldRayOrigin() + optixGetWorldRayDirection() * optixGetRayTmax();
-  thePrd->pos += thePrd->wi * thePrd->distance;
+  thePrd->pos += thePrd->wi * hitDistance;
+  thePrd->positionResidual = make_double3(0.0, 0.0, 0.0);
 
   if (0.0f <= theLaunchParameters.picking.x)
   {
@@ -1430,11 +1492,17 @@ __forceinline__ __device__ void chRadiance()
   // with the transmittance along this segment before adding surface or light radiance!
   if (0 < thePrd->idxStack) // This assumes the first stack entry is vaccuum.
   {
-    thePrd->throughput *= expf(thePrd->sigma_t * -thePrd->distance);
-
-    // Increment the volume scattering random walk counter.
-    // Unused when FLAG_VOLUME_SCATTERING is not set.
-    //++thePrd->walk;
+    const float3 transmittance = volumeTransmittance(thePrd->sigma_t, thePrd->distance);
+    if (thePrd->flags & FLAG_VOLUME_SCATTERING)
+    {
+      // Survival probability of the RGB mixture, conditional on reaching a surface.
+      const float survival = dot(thePrd->pdfVolume, transmittance);
+      thePrd->throughput *= survival > 0.0f ? transmittance / survival : make_float3(0.0f);
+    }
+    else
+    {
+      thePrd->throughput *= transmittance;
+    }
   }
 
   // Save the current path throughput for the lighting contributions.
@@ -1582,6 +1650,12 @@ __forceinline__ __device__ void chRadiance()
   weightLobe[LOBE_SPECULAR_TRANSMISSION] = weightBase * state.transmission; // BTDF dielectric specular transmission (GGX-Smith)
   weightLobe[LOBE_DIFFUSE_REFLECTION]    = weightBase * (1.0f - state.transmission); // BRDF diffuse dielectric reflection (Lambert). // PERF Currently not referenced below.
 
+  // Only thin surfaces replace the BTDF. Solid volumes scatter between boundaries.
+  const float scatter = state.isThinWalled ? state.scatterStrength : 0.0f;
+  weightLobe[LOBE_DIFFUSE_SCATTER] = weightLobe[LOBE_SPECULAR_TRANSMISSION] * scatter;
+  weightLobe[LOBE_SPECULAR_TRANSMISSION] *= 1.0f - scatter;
+  const float3 scatterTint = thinfilm ? mix_rgb(state.multiscatterColor, state.specularColor, frIridescence) : state.multiscatterColor;
+
   // Sample one of the material lobes according to their estimated weight.
   const float sampleLobe = rng(thePrd->seed);
   int lobe = NUM_LOBES;
@@ -1605,6 +1679,9 @@ __forceinline__ __device__ void chRadiance()
   
   switch (lobe) 
   {
+    case LOBE_DIFFUSE_SCATTER:
+      bsdf_scatter_sample(state, rng(thePrd->seed), scatterTint);
+      break;
     case LOBE_DIFFUSE_REFLECTION:
       brdf_diffuse_sample(state, tint);
       // Store the occlusion factor of the last event to be able to modulate the implicit next environment light hit with it.
@@ -1671,12 +1748,13 @@ __forceinline__ __device__ void chRadiance()
       // That's an open interval, so glTF specs require attenuationDistance != 0.0f.
       // The application default is attenuationDistance = RT_DEFAULT_MAX instead of INF though.
       // FIXME This logf() won't work with any zero attenuationColor components.
-      const float3 absorption = (material.attenuationDistance < RT_DEFAULT_MAX)
-                              ? logf(material.attenuationColor) / -material.attenuationDistance
+      const float3 extinction = (material.attenuationDistance < RT_DEFAULT_MAX)
+                              ? logf(fmaxf(material.attenuationColor, make_float3(1.0e-30f))) / -material.attenuationDistance
                               : make_float3(0.0f); // No absorption.
-
-      thePrd->stack[idx].absorption_ior  = make_float4(absorption, material.ior);
-      //thePrd->stack[idx].scattering_bias = material.scattering_bias;
+      const float3 albedo = singleScatterAlbedo(state.multiscatterColor * state.scatterStrength, state.scatterAnisotropy);
+      const float3 scattering = extinction * albedo;
+      thePrd->stack[idx].absorption_ior = make_float4(extinction - scattering, material.ior);
+      thePrd->stack[idx].scattering_bias = make_float4(scattering, state.scatterAnisotropy);
     }
     else // if !isFrontFace. Left a volume.
     {
@@ -1686,10 +1764,19 @@ __forceinline__ __device__ void chRadiance()
     }
 
     // Update the extinction coefficient sigma_t.
-    thePrd->sigma_t = make_float3(thePrd->stack[idx].absorption_ior);   // sigma_a
-                    //+ make_float3(thePrd->stack[idx].scattering_bias); // + sigma_s
+    thePrd->sigma_t = make_float3(thePrd->stack[idx].absorption_ior) + make_float3(thePrd->stack[idx].scattering_bias);
+  }
 
-    //thePrd->walk = 0; // Reset the number of random walk steps taken when crossing any volume boundary.
+  const bool scatteringBoundary = (thePrd->flags & FLAG_VOLUME_SCATTERING) ||
+    isNotNull(make_float3(thePrd->stack[thePrd->idxStack].scattering_bias));
+  const float3 surfacePosition = thePrd->pos;
+  if (scatteringBoundary && state.typeEvent != BSDF_EVENT_ABSORB)
+  {
+    // Test both incoming and outgoing media AFTER updating the stack. Leaving
+    // a non-scattering inclusion can re-enter a scattering parent. Its next
+    // free flight also needs a safe origin, independently of sampled distance.
+    thePrd->pos = scatterSurfaceOrigin(mesh, state.k2, theLaunchParameters.sceneEpsilon);
+    thePrd->flags |= FLAG_SAFE_ORIGIN;
   }
 
   // Direct lighting if the sampled BSDF was diffuse or glossy and any light is in the scene.
@@ -1709,7 +1796,12 @@ __forceinline__ __device__ void chRadiance()
   const LightDefinition& light = theLaunchParameters.lightDefinitions[indexLight];
 
   // There are only light sampling callables inside the SBT. The typeLight is also the index into the callables.
+  // Sample lighting at the surface, then restore the continuation origin.
+  // Shadow and continuation rays can leave on different sides of thin surfaces.
+  const float3 continuationOrigin = thePrd->pos;
+  thePrd->pos = surfacePosition;
   LightSample lightSample = optixDirectCall<LightSample, const LightDefinition&, PerRayData*>(light.typeLight, light, thePrd);
+  thePrd->pos = continuationOrigin;
 
   // No direct lighting if the light sample is invalid.
   if (lightSample.pdf <= 0.0f)
@@ -1726,6 +1818,9 @@ __forceinline__ __device__ void chRadiance()
   // Mind that the state is still setup for the respective lobe!
   switch (lobe) 
   {
+    case LOBE_DIFFUSE_SCATTER:
+      bxdf = bsdf_scatter_eval(state, scatterTint);
+      break;
     case LOBE_DIFFUSE_REFLECTION:
       bxdf = brdf_diffuse_eval(state, tint);
       break;
@@ -1763,11 +1858,28 @@ __forceinline__ __device__ void chRadiance()
   unsigned int isVisible = 0;
   unsigned int seed      = thePrd->seed;
 
+  const float3 shadowOrigin = scatteringBoundary
+    ? scatterSurfaceOrigin(mesh, lightSample.direction, theLaunchParameters.sceneEpsilon) : thePrd->pos;
+  float3 shadowDirection = lightSample.direction;
+  float shadowDistance = lightSample.distance;
+  if (scatteringBoundary && lightSample.distance < RT_DEFAULT_MAX)
+  {
+    const float3 target = surfacePosition + lightSample.direction * lightSample.distance;
+    const float3 connection = target - shadowOrigin;
+    shadowDistance = length(connection);
+    if (shadowDistance <= theLaunchParameters.sceneEpsilon)
+    {
+      return;
+    }
+    shadowDirection = connection / shadowDistance;
+  }
+
   // Note that the sysData.sceneEpsilon is applied on both sides of the shadow ray [t_min, t_max] interval 
   // to prevent self-intersections with the actual light geometry in the scene.
   optixTrace(theLaunchParameters.handle,
-             thePrd->pos, lightSample.direction, // origin, direction
-             theLaunchParameters.sceneEpsilon, lightSample.distance - theLaunchParameters.sceneEpsilon, 0.0f, // tmin, tmax, time
+             shadowOrigin, shadowDirection,
+             scatteringBoundary ? 0.0f : theLaunchParameters.sceneEpsilon,
+             shadowDistance - theLaunchParameters.sceneEpsilon, 0.0f, // tmin, tmax, time
              OptixVisibilityMask(0xFF),
              OPTIX_RAY_FLAG_DISABLE_CLOSESTHIT | OPTIX_RAY_FLAG_TERMINATE_ON_FIRST_HIT,
              TYPE_RAY_SHADOW, NUM_RAY_TYPES, TYPE_RAY_SHADOW, // The shadow ray type only uses the miss program.

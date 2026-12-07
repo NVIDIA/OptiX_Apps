@@ -205,6 +205,7 @@ set( SHADERS_HEADERS
   ${CMAKE_CURRENT_SOURCE_DIR}/shaders/transform.h
   ${CMAKE_CURRENT_SOURCE_DIR}/shaders/vector_math.h
   ${CMAKE_CURRENT_SOURCE_DIR}/shaders/vertex_attributes.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/shaders/volume_scattering.h
 )
 
 # When using OptiX SDK 7.5.0 and CUDA 11.7 or higher, the modules can either be built from OptiX IR input or from PTX input.

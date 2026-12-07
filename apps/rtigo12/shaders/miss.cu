@@ -32,9 +32,11 @@
 
 #include "per_ray_data.h"
 #include "light_definition.h"
+#include "random_number_generators.h"
 #include "shader_common.h"
 #include "system_data.h"
 #include "transform.h"
+#include "volume_scattering.h"
 
 extern "C" __constant__ SystemData sysData;
 
@@ -45,11 +47,14 @@ extern "C" __global__ void __miss__shadow()
 }
 
 
-// Take the step along the volume scattering random walk.
+// PERF: Shade volume vertices in MS so phase/light state stays out of RG.
+// Reuse the existing light callables and shadow miss.
 __forceinline__ __device__ void stepVolume(PerRayData* thePrd)
 {
+  const float3 propagation = thePrd->wi;
+
   // Calculate the new position at the end of the random walk ray segment.
-  thePrd->pos += thePrd->wi * thePrd->distance;
+  thePrd->pos += propagation * thePrd->distance;
 
   // Change the throughput along the random walk according to the current extinction and the sampled density.
   const float3 transmittance = expf(thePrd->sigma_t * -thePrd->distance);
@@ -58,11 +63,78 @@ __forceinline__ __device__ void stepVolume(PerRayData* thePrd)
   
   thePrd->throughput *= make_float3(thePrd->stack[thePrd->idxStack].scattering_bias) * transmittance / pdf;
 
-  // Indicate that the random walk missed.
-  thePrd->flags |= FLAG_VOLUME_SCATTERING_MISS;
+  const float g = thePrd->stack[thePrd->idxStack].scattering_bias.w;
+
+  // Leave flags unchanged: ray generation clears FLAG_HIT before each trace,
+  // and a volume collision must keep it clear so the next ray has no surface
+  // epsilon. The volume-sampling flags are reset before the next segment.
+  // Continuation is sampled here even when USE_VOLUME_NEE is 0; no separate
+  // volume-miss flag is needed to request phase sampling in ray generation.
+  // Keep the phase PDF for the complementary MIS weight on a subsequent light hit.
+  thePrd->eventType = BSDF_EVENT_VOLUME;
+  thePrd->wi = sampleVolumeScattering(rng2(thePrd->seed), g, propagation, thePrd->pdf);
 
   // Increment the number of steps done for the random walk
   ++thePrd->walk;
+
+#if USE_VOLUME_NEE
+  const int numLights = sysData.numLights;
+  if (!sysData.directLighting || numLights <= 0 || isNull(thePrd->throughput))
+  {
+    return;
+  }
+
+  const int indexLight = (1 < numLights) ? clamp(static_cast<int>(floorf(rng(thePrd->seed) * numLights)), 0, numLights - 1) : 0;
+  const LightDefinition& light = sysData.lightDefinitions[indexLight];
+  const int callLight = NUM_LENS_TYPES + light.typeLight;
+  const LightSample lightSample = optixDirectCall<LightSample, const LightDefinition&, PerRayData*>(callLight, light, thePrd);
+
+  if (lightSample.pdf <= 0.0f || lightSample.distance <= sysData.sceneEpsilon)
+  {
+    return;
+  }
+
+  const float phase = hgPhase(dot(propagation, lightSample.direction), g);
+  const float weightMIS = (TYPE_LIGHT_POINT <= light.typeLight || (thePrd->flags & FLAG_LAST_PATH_SEGMENT))
+                        ? 1.0f : balanceHeuristic(lightSample.pdf / float(numLights), phase);
+  const float scale = phase * float(numLights) * weightMIS;
+
+  // A medium vertex has no surface to offset. Geometry, including refractive
+  // boundaries, blocks the connection; the remaining segment is homogeneous.
+  unsigned int isVisible = 0;
+  optixTrace(sysData.topObject,
+             thePrd->pos, lightSample.direction,
+             0.0f, lightSample.distance - sysData.sceneEpsilon, 0.0f,
+             OptixVisibilityMask(0xFF),
+             OPTIX_RAY_FLAG_DISABLE_ANYHIT | OPTIX_RAY_FLAG_DISABLE_CLOSESTHIT | OPTIX_RAY_FLAG_TERMINATE_ON_FIRST_HIT,
+             0, 0, TYPE_RAY_SHADOW,
+             isVisible);
+
+  if (isVisible)
+  {
+    const float3 transmittanceLight = expf(thePrd->sigma_t * -lightSample.distance);
+    thePrd->radiance += thePrd->throughput * lightSample.radiance_over_pdf * transmittanceLight * scale;
+  }
+#endif
+}
+
+
+__forceinline__ __device__ float environmentMIS(const PerRayData* thePrd, const float lightPdf)
+{
+  if (sysData.directLighting)
+  {
+    if (thePrd->eventType & (BSDF_EVENT_DIFFUSE | BSDF_EVENT_GLOSSY))
+    {
+      return balanceHeuristic(thePrd->pdf, lightPdf);
+    }
+#if USE_VOLUME_NEE
+    if (thePrd->eventType & BSDF_EVENT_VOLUME)
+    {
+      return balanceHeuristic(thePrd->pdf, lightPdf / float(sysData.numLights));
+    }
+#endif
+  }
+  return 1.0f;
 }
 
 
@@ -97,16 +169,7 @@ extern "C" __global__ void __miss__env_constant()
   // The environment light is always in the first element.
   float3 emission = sysData.lightDefinitions[0].emission; // Constant emission.
 
-  if (sysData.directLighting)
-  {
-    // If the last surface intersection was diffuse or glossy which was directly lit with multiple importance sampling,
-    // then calculate implicit light emission with multiple importance sampling as well.
-    const float weightMIS = (thePrd->eventType & (BSDF_EVENT_DIFFUSE | BSDF_EVENT_GLOSSY))
-                          ? balanceHeuristic(thePrd->pdf, 0.25f * M_1_PIf)
-                          : 1.0f;
-
-    emission *= weightMIS;
-  }
+  emission *= environmentMIS(thePrd, 0.25f * M_1_PIf);
 
   thePrd->radiance += thePrd->throughput * emission; 
   thePrd->eventType = BSDF_EVENT_ABSORB;
@@ -137,19 +200,8 @@ extern "C" __global__ void __miss__env_sphere()
 
   float3 emission = make_float3(tex2D<float4>(light.textureEmission, u, v));
 
-  if (sysData.directLighting)
-  {
-    // If the last surface intersection was a diffuse event which was directly lit with multiple importance sampling,
-    // then calculate implicit light emission with multiple importance sampling as well.
-    if (thePrd->eventType & (BSDF_EVENT_DIFFUSE | BSDF_EVENT_GLOSSY))
-    {
-      // For simplicity we pretend that we perfectly importance-sampled the actual texture-filtered environment map
-      // and not the Gaussian smoothed one used to actually generate the CDFs.
-      const float pdfLight = intensity(emission) * light.invIntegral;
-      
-      emission *= balanceHeuristic(thePrd->pdf, pdfLight);
-    }
-  }
+  // Match the filtered environment PDF used by the light sampler.
+  emission *= environmentMIS(thePrd, intensity(emission) * light.invIntegral);
   
   thePrd->radiance += thePrd->throughput * emission * light.emission;
   thePrd->eventType = BSDF_EVENT_ABSORB;

@@ -37,6 +37,7 @@
 #include "material_definition.h"
 #include "light_definition.h"
 #include "shader_common.h"
+#include "volume_scattering.h"
 #include "transform.h"
 #include "random_number_generators.h"
 
@@ -84,16 +85,7 @@ extern "C" __global__ void __closesthit__edf_diffuse()
   thePrd->distance = optixGetRayTmax();
   thePrd->pos     += thePrd->wi * thePrd->distance;
 
-  // If we're inside a volume and hit something, the path throughput needs to be modulated
-  // with the transmittance along this segment before adding surface or light radiance!
-  if (0 < thePrd->idxStack) // This assumes the first stack entry is vaccuum.
-  {
-    thePrd->throughput *= expf(thePrd->sigma_t * -thePrd->distance);
-
-    // Increment the volume scattering random walk counter.
-    // Unused when FLAG_VOLUME_SCATTERING is not set.
-    ++thePrd->walk;
-  }
+  applyVolumeTransmittance(thePrd);
 
   // When hitting a geometric light, evaluate the emission first, because this needs the previous diffuse hit's pdf.
   const int idLight = theData.idLight;
@@ -140,12 +132,27 @@ extern "C" __global__ void __closesthit__edf_diffuse()
 
   float weightMIS = 1.0f;
 
-  // If the last event was diffuse or glossy, calculate the opposite MIS weight for this implicit light hit.
+  unsigned int directEvents = BSDF_EVENT_DIFFUSE | BSDF_EVENT_GLOSSY;
+#if USE_VOLUME_NEE
+  // Phase NEE excludes light connections shorter than the scene epsilon.
+  if (sysData.sceneEpsilon < thePrd->distance)
+  {
+    directEvents |= BSDF_EVENT_VOLUME;
+  }
+  if (thePrd->eventType == BSDF_EVENT_VOLUME)
+  {
+    // Phase NEE includes the probability of choosing this light.
+    pdf /= float(sysData.numLights);
+  }
+#endif
+
+  // Match the explicit-light weight for the previous BSDF or phase event.
   // DAR FIXME PERF None of the light pdf calculations are required when there is no direct lighting or of the previous event type was specular.
-  if (sysData.directLighting && (thePrd->eventType & (BSDF_EVENT_DIFFUSE | BSDF_EVENT_GLOSSY)))
+  if (sysData.directLighting && (thePrd->eventType & directEvents))
   {
     weightMIS = balanceHeuristic(thePrd->pdf, pdf);
   }
      
   thePrd->radiance += thePrd->throughput * radiance * weightMIS;
+  thePrd->eventType = BSDF_EVENT_ABSORB; // An opaque emitter ends the path.
 }

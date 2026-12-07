@@ -29,10 +29,14 @@
 
 #include <optix.h>
 
+#include "camera_ray.h"
 #include "launch_parameters.h"
+#include "light_definition.h"
 #include "per_ray_data.h"
 #include "random.h"
+#include "scatter.h"
 #include "shader_common.h"
+#include "transform.h"
 #include "vector_math.h"
 
 
@@ -40,57 +44,10 @@ extern "C" {
   __constant__ LaunchParameters theLaunchParameters;
 }
 
-#if 0 // FIXME Volume scattering is not implemented. No glTF extension for that.
-__forceinline__ __device__ float3 safe_div(const float3& a, const float3& b)
-{
-  const float x = (b.x != 0.0f) ? a.x / b.x : 0.0f;
-  const float y = (b.y != 0.0f) ? a.y / b.y : 0.0f;
-  const float z = (b.z != 0.0f) ? a.z / b.z : 0.0f;
-
-  return make_float3(x, y, z);
-}
-
-
-__forceinline__ __device__ float sampleDensity(const float3& albedo,
-                                               const float3& throughput,
-                                               const float3& sigma_t,
-                                               const float   u,
-                                               float3&       pdf)
-{
-  const float3 weights = throughput * albedo;
-
-  const float sum = weights.x + weights.y + weights.z;
-  
-  pdf = (0.0f < sum) ? weights / sum : make_float3(1.0f / 3.0f);
-
-  if (u < pdf.x)
-  {
-    return sigma_t.x;
-  }
-  if (u < pdf.x + pdf.y)
-  {
-    return sigma_t.y;
-  }
-  return sigma_t.z;
-}
-
-
-// Determine Henyey-Greenstein phase function cos(theta) of scattering direction
-__forceinline__ __device__ float sampleHenyeyGreensteinCos(const float xi, const float g)
-{
-  // PBRT v3: Chapter 15.2.3
-  if (fabsf(g) < 1e-3f) // Isotropic.
-  {
-    return 1.0f - 2.0f * xi;
-  }
-
-  const float s = (1.0f - g * g) / (1.0f - g + 2.0f * g * xi);
-  return (1.0f + g * g - s * s) / (2.0f * g);
-}
-
-
 // Determine scatter reflection direction with Henyey-Greenstein phase function.
-__forceinline__ __device__ void sampleVolumeScattering(const float2 xi, const float g, float3& dir)
+__forceinline__ __device__ void sampleVolumeScattering(const float2 xi,
+                                                       const float g,
+                                                       float3& dir)
 {
   const float cost = sampleHenyeyGreensteinCos(xi.x, g);
   
@@ -107,7 +64,38 @@ __forceinline__ __device__ void sampleVolumeScattering(const float2 xi, const fl
   
   dir = tbn.transformToWorld(d);
 }
-#endif // FIXME Not implementing volume scattering.
+
+// Reuse the renderer's light callables and opaque visibility tests. Boundary
+// transmission is handled by the random walk, not a straight-through shadow hack.
+__forceinline__ __device__ void lightVolume(PerRayData& prd)
+{
+  const int count = theLaunchParameters.numLights;
+  if (!theLaunchParameters.directLighting || count <= 0)
+  {
+    return;
+  }
+  const int index = count > 1 ? min(int(rng(prd.seed) * count), count - 1) : 0;
+  const LightDefinition& light = theLaunchParameters.lightDefinitions[index];
+  const LightSample sample = optixDirectCall<LightSample, const LightDefinition&, PerRayData*>(light.typeLight, light, &prd);
+  if (sample.pdf <= 0.0f || sample.distance <= theLaunchParameters.sceneEpsilon)
+  {
+    return;
+  }
+  const float phase = phaseHenyeyGreenstein(dot(prd.wi, sample.direction), prd.stack[prd.idxStack].scattering_bias.w);
+  unsigned int visible = 0;
+  unsigned int seed = prd.seed;
+  optixTrace(theLaunchParameters.handle, prd.pos, sample.direction,
+             0.0f, sample.distance - theLaunchParameters.sceneEpsilon, 0.0f,
+             OptixVisibilityMask(0xFF), OPTIX_RAY_FLAG_DISABLE_CLOSESTHIT | OPTIX_RAY_FLAG_TERMINATE_ON_FIRST_HIT,
+             TYPE_RAY_SHADOW, NUM_RAY_TYPES, TYPE_RAY_SHADOW, visible, seed);
+  prd.seed = seed;
+  if (visible)
+  {
+    const float mis = light.typeLight <= TYPE_LIGHT_ENV_SPHERE ? balanceHeuristic(sample.pdf, phase) : 1.0f;
+    const float3 transmittance = expf(prd.sigma_t * -sample.distance);
+    prd.radiance += prd.throughput * transmittance * sample.radiance_over_pdf * (phase * float(count) * mis);
+  }
+}
 
 
 // Called by raygen.
@@ -120,14 +108,15 @@ __forceinline__ __device__ float3 integrator(PerRayData& prd)
   prd.throughput = make_float3(1.0f);
   prd.occlusion  = 1.0f;
   prd.sigma_t    = make_float3(0.0f); // Extinction coefficient: sigma_a + sigma_s.
-  //prd.walk       = 0;                 // Number of random walk steps taken through volume scattering. 
+  prd.flags      = 0;
+  prd.positionResidual = make_double3(0.0, 0.0, 0.0);
   prd.typeEvent  = BSDF_EVENT_ABSORB; // Initialize for exit. (Otherwise miss programs do not work.)
   
   // Nested material handling. 
   prd.idxStack   = 0;
   // Small stack of four entries of which the first is vacuum.
   prd.stack[0].absorption_ior  = make_float4(0.0f, 0.0f, 0.0f, 1.0f); // No volume absorption, no effective IOR.
-  //prd.stack[0].scattering_bias = make_float4(0.0f);  // No volume scattering, isotropic volume scattering.
+  prd.stack[0].scattering_bias = make_float4(0.0f);
 
   // Put payload pointer into two unsigned integers. Actually const, but that's not what optixTrace() expects.
   uint2 payload = splitPointer(&prd);
@@ -137,51 +126,39 @@ __forceinline__ __device__ float3 integrator(PerRayData& prd)
 
   while (depth < theLaunchParameters.pathLengths.y)
   {
-    // Self-intersection avoidance:
-    // Offset the ray t_min value by sysData.sceneEpsilon when a geometric primitive was hit by the previous ray.
-    // Primary rays and volume scattering miss events will not offset the ray t_min.
-    const float epsilon = (prd.flags & FLAG_HIT) ? theLaunchParameters.sceneEpsilon : 0.0f;
+    // Scattering boundaries use a geometry-error-bounded spawn point, so they
+    // need no tmin offset. Preserve the existing epsilon for other surfaces.
+    // Never shrink epsilon to fit a sampled distance: that loses self-hit safety.
+    const float epsilon = ((prd.flags & FLAG_HIT) && !(prd.flags & FLAG_SAFE_ORIGIN))
+                        ? theLaunchParameters.sceneEpsilon : 0.0f;
 
     prd.wo       = -prd.wi;        // Direction to observer.
     prd.distance = RT_DEFAULT_MAX; // Shoot the next ray with maximum length.
     prd.flags    = 0;
 
-    // FIXME Not implementing volume scattering.
-    // Special cases for volume scattering!
-    //if (0 < prd.idxStack) // Inside a volume?
-    //{
-    //  // Note that this only supports homogeneous volumes so far! 
-    //  // No change in sigma_s along the random walk here.
-    //  const float3 sigma_s = make_float3(prd.stack[prd.idxStack].scattering_bias);
+    if (0 < prd.idxStack && isNotNull(make_float3(prd.stack[prd.idxStack].scattering_bias)))
+    {
+      prd.flags |= FLAG_VOLUME_SCATTERING;
+      // Use uniform RGB channel probabilities for free-flight distance sampling.
+      // rtigo12's sampleDensity() in shaders/raygeneration.cu instead normalizes
+      // throughput * albedo, where albedo = sigma_s / sigma_t (zero-safe).
+      // This simpler 1/3 mixture remains unbiased with the matching pdfVolume
+      // compensation at scattering events and surface hits, but may have higher
+      // variance, especially for strongly colored media.
+      prd.pdfVolume = make_float3(1.0f / 3.0f);
+      const float channel = rng(prd.seed);
+      lcg(prd.seed);
+      const float u = openIntervalSample(prd.seed);
+      const float density = channel < 1.0f / 3.0f ? prd.sigma_t.x : (channel < 2.0f / 3.0f ? prd.sigma_t.y : prd.sigma_t.z);
+      prd.distance = sampleVolumeDistance(u, density);
+    }
 
-    //  if (isNotNull(sigma_s)) // We're inside a volume and it has volume scattering?
-    //  {
-    //    // Indicate that we're inside a random walk. This changes the behavior of the radiance ray miss programs.
-    //    prd.flags |= FLAG_VOLUME_SCATTERING;
-
-    //    // Random walk through scattering volume, sampling the distance.
-    //    // Note that the entry and exit of the volume is done according to the BSDF sampling.
-    //    // Means glass with volume scattering will still do the proper refractions.
-    //    // When the number of random walk steps has been exceeded, the next ray is shot with distance RT_DEFAULT_MAX
-    //    // to hit something. If that results in a transmission the scattering volume is left.
-    //    // If not, this continues until the maximum path length has been exceeded.
-    //    if (prd.walk < sysData.walkLength)
-    //    {
-    //      const float3 albedo = safe_div(sigma_s, prd.sigma_t);
-    //      const float2 xi     = rng2(prd.seed);
-    //      
-    //      const float s = sampleDensity(albedo, prd.throughput, prd.sigma_t, xi.x, prd.pdfVolume);
-
-    //      // Prevent logf(0.0f) by sampling the inverse range (0.0f, 1.0f].
-    //      prd.distance = -logf(1.0f - xi.y) / s;
-    //    }
-    //  }
-    //}
-
-    // Note that the primary rays and volume scattering miss cases do not offset the ray t_min by sysData.sceneEpsilon.
+    // Round only the visibility-query upper bound outward; closest-hit checks
+    // the original physical distance before applying any surface interaction.
+    const float traceDistance = volumeTraceDistance(prd.distance);
     optixTrace(theLaunchParameters.handle,
                prd.pos, prd.wi, // origin, direction
-               epsilon, prd.distance, 0.0f, // tmin, tmax, time
+               epsilon, traceDistance, 0.0f, // tmin, tmax, time
                OptixVisibilityMask(0xFF), 
                // GLTF default is backface culling enabled, but the GAS OptixGeometryFlags disable
                // culling depending on the material doubleSided condition.
@@ -201,10 +178,20 @@ __forceinline__ __device__ float3 integrator(PerRayData& prd)
       break; // Path termination.
     } 
 
+    if (prd.flags & FLAG_VOLUME_SCATTERING_MISS)
+    {
+      lightVolume(prd);
+      const float3 incident = prd.wi;
+      const float g = prd.stack[prd.idxStack].scattering_bias.w;
+      sampleVolumeScattering(rng2(prd.seed), g, prd.wi);
+      prd.pdf = phaseHenyeyGreenstein(dot(incident, prd.wi), g);
+      prd.occlusion = 1.0f;
+    }
+
     // Unbiased Russian Roulette path termination.
     if (theLaunchParameters.pathLengths.x <= depth) // Start termination after a minimum number of bounces.
     {
-      const float probability = fmaxf(prd.throughput);
+      const float probability = fminf(1.0f, fmaxf(prd.throughput));
 
       if (probability < rng(prd.seed)) // Paths with lower probability to continue are terminated earlier.
       {
@@ -213,13 +200,6 @@ __forceinline__ __device__ float3 integrator(PerRayData& prd)
 
       prd.throughput /= probability; // Path isn't terminated. Adjust the throughput so that the average is right again.
     }
-
-    // We're inside a volume and the scatter ray missed.
-    //if (prd.flags & FLAG_VOLUME_SCATTERING_MISS) // This implies FLAG_VOLUME_SCATTERING.
-    //{
-    //  // Random walk through scattering volume, sampling the direction according to the phase function.
-    //  sampleVolumeScattering(rng2(prd.seed), prd.stack[prd.idxStack].scattering_bias.w, prd.wi);
-    //}
 
     ++depth; // Next path segment.
   }
@@ -255,22 +235,7 @@ extern "C" __global__ void __raygen__path_tracer()
 
   const float2 ndc = (fragment / make_float2(theLaunchParameters.resolution)) * 2.0f - 1.0f; // Normalized device coordinates in range [-1, 1].
 
-  if (theLaunchParameters.cameraType) // perspective camera
-  {
-    // All primary rays start at the camera position and go through the camera plane at the end of the W vector.
-    prd.pos = theLaunchParameters.cameraP;
-    prd.wi  = normalize(theLaunchParameters.cameraU * ndc.x +
-                        theLaunchParameters.cameraV * ndc.y + 
-                        theLaunchParameters.cameraW);
-  }
-  else // if orthographic camera
-  {
-    // Primary rays start on a camera plane at the camera postion and all directions are parallel.
-    prd.pos = theLaunchParameters.cameraP + 
-              theLaunchParameters.cameraU * ndc.x +
-              theLaunchParameters.cameraV * ndc.y;
-    prd.wi  = theLaunchParameters.cameraW; // W is normalized for orthographic cameras.
-  }
+  generateCameraRay(theLaunchParameters, ndc, prd.pos, prd.wi);
 
   float3 radiance = integrator(prd);
 
@@ -342,22 +307,7 @@ extern "C" __global__ void __raygen__path_tracer_surface()
 
   const float2 ndc = (fragment / make_float2(theLaunchParameters.resolution)) * 2.0f - 1.0f; // Normalized device coordinates in range [-1, 1].
 
-  if (theLaunchParameters.cameraType) // perspective camera
-  {
-    // All primary rays start at the camera position and go through the camera plane at the end of the W vector.
-    prd.pos = theLaunchParameters.cameraP;
-    prd.wi  = normalize(theLaunchParameters.cameraU * ndc.x +
-                        theLaunchParameters.cameraV * ndc.y + 
-                        theLaunchParameters.cameraW);
-  }
-  else // if orthographic camera
-  {
-    // Primary rays start on a camera plane at the camera postion and all directions are parallel.
-    prd.pos = theLaunchParameters.cameraP + 
-              theLaunchParameters.cameraU * ndc.x +
-              theLaunchParameters.cameraV * ndc.y;
-    prd.wi  = theLaunchParameters.cameraW; // W is normalized for orthographic cameras.
-  }
+  generateCameraRay(theLaunchParameters, ndc, prd.pos, prd.wi);
 
   float3 radiance = integrator(prd);
 

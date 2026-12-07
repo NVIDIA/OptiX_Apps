@@ -22,16 +22,18 @@ On Linux: before running cmake, make sure that the `$CUDACXX` environment variab
 
 To separate the **OptiX device code translation** from `*.cu` to OptiX-IR binary or PTX source modules from the applications native CUDA kernels, CMake requires a separate **Object Library**.
 
-Also note that the GLTF_renderer OptiX device code modules are only copied into the `GLTF_renderer_core` folder next to the current build target executable when the **INSTALL** target is built! That can be done automatically when enabling it inside the MSVS **Build -> Configuration Manager** dialog. It will then always copy only the changed modules on each build. (I have not found a better automatic method under the multi-target build system, where target file names are only provided as generator expressions). Unfortunately that INSTALL build option needs to be re-enabled every time the `CMakeLists.txt` is changed.
+Building the **GLTF_renderer** target, including as part of the default build, automatically stages its matching OptiX device modules in the `GLTF_renderer_core` folder next to the executable for the selected configuration. The staging step also runs after shader-only changes and copies only modules whose contents changed. Rebuild this target after switching branches so the executable and device modules agree on shared data layouts. The **INSTALL** target still installs the modules, but is no longer required to run the application from the build directory.
 
-The native CUDA kernel code generation is also currently configured to only generate binaries for Pascal to Ada GPU architectures (see `set(CMAKE_CUDA_ARCHITECTURES 60 70 75 80 86 89)`). 
-Newer architectures will be supported automatically by JIT compiled PTX code of the newest available SM version inside the executable.
+The GPU targets depend on the selected CUDA Toolkit:
 
-Also the OptiX device code is translated to at least Pascal GPUs. (See `set_property(TARGET ${OPTIX_LIB} PROPERTY CUDA_ARCHITECTURES 60)`).
+| CUDA Toolkit | Requested native CUDA architectures | OptiX module baseline |
+| --- | --- | --- |
+| 12.x | `60 70 75 80 86 89 90 120` | `60` (Pascal) |
+| 13.x and newer | `75 80 86 89 90 120` | `75` (Turing) |
 
-If support for older Maxwell GPU (SM 5.0 and 5.2) would need to be added resp. set in these above settings. when required.
+CMake filters the requested native architectures against the selected compiler's `nvcc --list-gpu-arch` output, so unsupported targets are omitted. `DEBUG_ARCH=TRUE` limits native code generation to the corresponding baseline. Native kernels also embed PTX for the selected targets; actual GPU support depends on the selected CUDA Toolkit, OptiX SDK and driver.
 
-Please read the `GLTF_renderer/CMakeLists.txt` file for more details.
+Please read [CMakeLists.txt](../CMakeLists.txt) for more details.
 
 ![Chess](./img_chess.jpg)
 
@@ -51,6 +53,7 @@ The application handles the following [glTF 2.0 extensions](https://github.com/K
 * KHR_materials_unlit
 * KHR_materials_variants
 * KHR_materials_volume
+* KHR_materials_scatter (draft, see below)
 * KHR_mesh_quantization
 * KHR_texture_transform
 * EXT_meshopt_compression
@@ -74,6 +77,32 @@ The renderer implements dielectric transmissions which also work with alpha mode
 
 ![Transmission](./img_transmission_alpha.jpg)
 
+## Scattering materials (draft)
+
+Subsurface scattering models light entering a solid object, scattering through its interior and emerging elsewhere on its surface, producing a soft, translucent appearance. The dragon example below illustrates this effect. Scatter strength and multi-scatter color control the scattering response, anisotropy controls the forward/backward scattering bias, and attenuation color and distance set the total extinction.
+
+![Dragon with subsurface scattering](./img_dragon_sss.jpg)
+
+`KHR_materials_scatter` implements the [draft in Khronos PR #2579](https://github.com/KhronosGroup/glTF/pull/2579), using `scatterStrengthFactor`, alpha-channel `scatterStrengthTexture`, `multiscatterColorFactor`, sRGB `multiscatterColorTexture`, and `scatterAnisotropy`. Both textures support the existing samplers, UV sets 0/1 and `KHR_texture_transform`. This draft can still change.
+
+With transmission enabled, thin-walled materials mix specular transmission with a diffuse reflection/transmission lobe. Anisotropy controls the hemisphere split. Solid transmissive materials (`KHR_materials_volume`, positive thickness, `alphaMode` OPAQUE) instead use RGB free-flight sampling and a Henyey-Greenstein random walk, with the draft's Kulla-Conty conversion from multi-scatter color to single-scatter albedo. Attenuation defines total extinction; the geometry determines actual distances. A surface texture is evaluated at entry and held constant until that medium is left, as described by the draft's textured-volume approximation.
+
+With **System > Direct Lighting** enabled, eligible surface events and each volume collision sample one uniformly selected registered light: the constant or mapped environment, or a point, spot or directional light. Volume next event estimation evaluates the Henyey-Greenstein phase function and Beer transmittance, with multiple importance sampling (MIS) combining light sampling and path continuation. Positive anisotropy favors forward propagation. Emissive meshes remain implicit-hit lights.
+
+The implementation reuses the existing material stack, boundary BSDFs, light sampling and visibility tests. The loader adapter in `GltfScatter.cpp` handles only the new draft fields and delegates the rest of the asset to the installed fastgltf library. Other unsupported required extensions remain errors. No dependency source or installed library needs modification; the adapter uses the simdjson bundled with fastgltf.
+
+Free-flight sampling chooses each RGB extinction channel with probability 1/3 and accounts for that mixture in both collision and surface-survival weights. It uses a strictly open uniform interval and `log1pf`, with double-precision distances and compensated position updates. This retains short steps without clamping their physical lengths. Triangle boundaries reuse the OptiX Toolkit ShaderUtil error-bounded spawn points, independently of the scattering sample; the sphere path retains a documented conservative offset heuristic. A trace upper bound is rounded outward separately, and closest-hit checks the original distance before applying surface shading. OptiX visibility rays still use float coordinates: compensation retains motion but cannot resolve geometry below that coordinate precision. Very small features at large translations still benefit from local coordinates. The toolkit headers are found in the existing `3rdparty/optix-toolkit` source or install directory; `3rdparty.cmake` also installs the implementation headers omitted by the Toolkit 1.3.0 header file set.
+
+Volumes should be closed and consistently oriented, with the camera outside the solid. As with the existing absorption implementation, the stack starts in vacuum and supports three nested media. It does not initialize camera containment or support heterogeneous 3D density fields. Shadow connections treat boundaries as opaque; refraction and boundary transmission are sampled by the path itself. Triangle edges remain a separate viewport inspection overlay and are unaffected by scattering.
+
+To run validation, configure with `-DGLTF_BUILD_SCATTER_TESTS=ON`, build `gltf_scatter_tests` and `gltf_scatter_precision_tests`, then run `ctest --test-dir <build> -C Release --output-on-failure`. The precision checks run on CPU and CUDA with fast math enabled, including RNG endpoints, dense media and accumulated sub-ULP steps. GPU transport checks can be run with:
+
+```shell
+cmake -DRENDERER=<absolute-path-to-GLTF_renderer> -DOUTPUT_DIR=<absolute-scratch-directory> -P apps/GLTF_renderer/tests/scatter_smoke.cmake
+```
+
+The CPU checks cover defaults, ranges, UV transforms, reloads, unsupported required extensions, GLB binary preservation, albedo conversion and phase sampling. GPU cases check thin-surface hemisphere splitting, transmission gating, absorption equivalence, white-volume energy conservation, finite HDR radiance and viewport-only edges.
+
 ## Current Implementation Limitations
 
 The following glTF 2.0 core features are not implemented, yet:
@@ -82,6 +111,8 @@ The following glTF 2.0 core features are not implemented, yet:
 * Filenames with Unicode characters.
 
 ## glTF Points
+
+![glTF points rendered as spheres](img_points_as_spheres.jpg)
 
 glTF points are implemented as OptiX spheres.
 The sphere radius (given with the cmd line *-r* option, see below) might need tweaking, depending on scene size and density of points (CT datasets need a radius larger than the renderer's default).
@@ -105,7 +136,7 @@ The GLTF_renderer example uses the following open-source software libraries:
 
 ## Command Line
 
-The executable supports the following command line options. The value in brackets () is the default.
+The executable supports the following command line options. The value in brackets () is the default. The nominal 512-pixel defaults for window and render dimensions are multiplied by the primary monitor's content scale; explicit command line dimensions are used directly as pixel counts.
 
 * `?` or `--help` or `help`
 
@@ -167,7 +198,7 @@ The executable supports the following command line options. The value in bracket
     
     The constant color environment light is uniformly sampled and defaults to white (1.0) which can be changed inside the GUI.
 
-    The spherical HDR environment light also defaults to a white (1.0) environment texture if the command line option --env (-e) below is not used. With this spherical HDR environment light active, the main window reacts to drag-and-drop events of `*.hdr` filenames which will replace the environment texture with the dropped one when loading succeeded. This can take a while for big textures because the cumulative distribution function (CDF) for the importance sampling of the texture is calculated on the CPU at this time.
+    The spherical HDR environment light defaults to a generated 1024 x 512 synthetic studio environment if the command line option --env (-e) below is not used or the specified image cannot be loaded. The map combines a white upper hemisphere that fades from intensity 1.0 at the zenith to zero at the horizon, a nearly constant dim lower hemisphere (0.1), and three bright white regions for main (30.0), fill (10.0), and back (5.0) lighting. These regions act as distant area lights, producing soft shadows and distinct reflection highlights. Use --miss (-m) 1 for a uniform white environment. With this spherical HDR environment light active, the main window reacts to drag-and-drop events of `*.hdr` filenames which will replace the environment texture with the dropped one when loading succeeded. This can take a while for big textures because the cumulative distribution function (CDF) for the importance sampling of the texture is calculated on the CPU at this time.
 
     TIP: Try disabling direct lighting inside the GUI while using a HDR environment texture with a very small bright area (sun on clear sky) to see the effectiveness of that light type's importance sampling.
 
@@ -175,11 +206,19 @@ The executable supports the following command line options. The value in bracket
 
     Filename of a spherical HDR texture map image.
 
-    When the default command line option --miss (-m) 2 is used, this --env (-e) option can define a spherical HDR environment texture filename which is loaded instead of the default generated white environment texture. Drag-and-drop of another `*.hdr` environment texture will replace that again.
+    When the default command line option --miss (-m) 2 is used, this --env (-e) option can define a spherical HDR environment texture filename which is loaded instead of the default generated synthetic studio environment texture. If loading fails, the synthetic environment is generated instead. Drag-and-drop of another `*.hdr` environment texture will replace that again.
 
 * `--radius (-r) <fraction>` (0.005)
 
     Radius of the spheres for the glTF points. The fraction is relative to the scene diameter.
+
+* `--smoke-test` (off)
+
+    Render a validation frame in a hidden window, check for finite nonnegative HDR values and valid OpenGL output, then exit. Requires a readable `--file` asset and a working CUDA/OptiX GPU and OpenGL context. `--launches` controls the samples rendered for the frame.
+
+* `--triangle-edges` (off)
+
+    Enable the viewport triangle edge overlay at startup. Saved images remain unchanged.
 
 ## Viewport Interactions
 
@@ -234,13 +273,13 @@ The application is using the ImGui *Docking* branch code, which allows dragging 
     
 * **Path Length (min, max)** (slider, range [0, 100], default min 2, max 6)
 
-    The maximum path length defines how many ray segments are followed along each path inside the ray generation program before terminating it. The higher the maximum number, the more ray segments can be followed, the more reflections or transparency layers can become visible, the slower the renderer can get. The default of 6 is a value chosen to produce correct results when having simple transparent objects inside the scene. A value of 0 produces a black image because that wouldn't even shoot the primary rays. Use at least 2 to have a decent result from the direct lighting.
+    The maximum path length defines how many ray segments are followed along each path inside the ray generation program before terminating it. The higher the maximum number, the more ray segments can be followed, the more reflections or transparency layers can become visible, the slower the renderer can get. The default of 6 is a value chosen to produce correct results when having simple transparent objects inside the scene. Loading a solid transmissive scattering material raises an unchanged maximum of 6 to 64. Surface and volume events both count toward the same maximum. A value of 0 produces a black image because that wouldn't even shoot the primary rays. Use at least 2 to have a decent result from the direct lighting.
 
     The minimum path length sets a threshold at what path segment (the integrators *depth* variable) the Russian Roulette path termination should kick in. Means setting the value to 0 will do that after the primary ray returned already. The lower the value, the faster the renderer, but that will also increase the variance, visible as the typical Monte Carlo high-frequency noise. Set this value greater or equal to the maximum path length to disable Russian Roulette path termination.
 
 * **Scene Epsilon** (float, range [0, 10000], default 1000)
 
-    The scene epsilon is a factor on the SCENE_EPSILON_SCALE (1.0e-7f) which move the ray tmin value along the ray direction to avoid self-intersections with the surface a continuation ray starts from. Because this is a scene size depended method, this can be adjusted if there are "shadow acne" effects (usually darker circular artifacts on flat surfaces) due to self-intersection when testing light visibility. (Set this to zero to see what self-intersections look like). There are more robust ways to solve self-intersection artifacts, not shown in this example.
+    The scene epsilon scales `SCENE_EPSILON_SCALE` (1.0e-7f) to control the minimum ray distance used by ordinary surface paths and the shortening of shadow connections near their light endpoint. Adjust it if self-intersections cause shadow acne. Scattering boundaries use separate safe spawn points: error-bounded OptiX Toolkit offsets for triangles and a conservative heuristic for spheres. These paths trace from zero minimum distance so the epsilon does not discard short free-flight steps.
 
 * **Force Unlit** (boolean, default off)
 
@@ -266,6 +305,14 @@ The application is using the ImGui *Docking* branch code, which allows dragging 
 * **Mouse Ratio** (float, default 100)
 
     The camera pan (MMB), dolly (RBM), orbit (LMB) operations change the camera position one scene unit per mouse ratio value (pixels). With very big scenes, the value can be set lower to move the camera more, and vice versa for very small scene extents where higher mouse ratio values allow more precise movements. Zoom is not not affected by this.
+
+### Viewport
+
+Enable **Triangle edges** to inspect the triangulation of all meshes in the loaded asset over the shaded render. **Edge color** and **Line width (px)** control the overlay; width is measured in viewport pixels, including when the render is scaled down to fit the window. The overlay is off by default and can also be enabled at startup with `--triangle-edges`.
+
+Only edges on the nearest visible mesh surface are shown. Meshes are treated as opaque for edge visibility, including alpha cutouts and fully transparent materials, while the shaded materials keep their normal appearance. A transparent foreground mesh therefore hides background edge lines. Point geometry hides edges behind it but receives no triangle lines.
+
+The overlay appears only in the viewport. PNG and HDR exports remain free of triangle edges. Changing the overlay controls preserves the accumulated shaded render; camera, resolution, scene, and animation changes refresh the overlay.
 
 ### Tonemapper
 
@@ -516,15 +563,17 @@ Inside the GUI, all per texture checkboxes are only shown when the original mate
     If toggling the volume flag changes the face-culling state of the material, the acceleration structures of the affected meshes need to be rebuild.
     (Note that the renderer is not evaluating the absorption when reaching the miss shader. Any active absorption would result in a black throughput and this doesn't make too much sense, so closed meshes are required for proper volume absorption effects. Volume effects also requires alphaMode OPAQUE to have an effect because MASK and BLEND require thin-walled handling, which means these geometries are not boundaries between volumes and have no refraction).
     
-* **attenuationDistance** (float, GUI range [0.0, 2 * scene_extent], default inf)
-    
-    The distance traveled inside a volume which will result in an absorption throughput matching the attenuationColor. The lower, the darker the absorption.
-    (While the glTF default value for this is infinity, which results in zero absorption, the renderer considers anything which is greater or equal to the RT_DEFAULT_MAX value (1.e16f) as no absorption.
-    Since these are rather unmanageable value ranges for the GUI, that itself limits the attenuationDistance to twice the maximum scene extent which is more than any ray can travel inside a closed mesh. You would normally only reduce the attenuationDistance when changing the value anyway).
+* **Infinite attenuation distance** (boolean, on for the glTF default)
 
-* **attenuationColor** (float, default white)
+    Disable volume extinction. Uncheck to enter a finite attenuation distance; this restores a valid authored distance when available, otherwise a scene-sized initial value. The renderer treats distances greater than or equal to `RT_DEFAULT_MAX` (1.e16f), including imported infinity, as infinite.
 
-    The attenuation color is used as artist-friendly way to define the absorption coefficient, which is a logarithm of the color component, and therefore may never reach zero. The application takes care of that.
+* **attenuationDistance** (float, finite input range (0.0, 1.e16), default infinity)
+
+    The world-space distance at which unscattered beam transmittance matches `attenuationColor`. Enter a positive finite number, including scientific notation, and press Enter. There is no scene-extent slider limit. With scattering enabled, attenuation defines total extinction (`sigma_t = sigma_a + sigma_s`); scatter strength and color determine its split into absorption and scattering. Infinite attenuation distance or white attenuation color gives zero extinction and therefore no absorption or volume scattering.
+
+* **attenuationColor** (color, default white)
+
+    An artist-friendly beam transmittance color at `attenuationDistance`. The renderer derives extinction as `-log(attenuationColor) / attenuationDistance`, with components clamped above zero before taking the logarithm.
 
 * **thickness** (float, range [0.0, inf])
 

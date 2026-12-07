@@ -137,7 +137,7 @@ On top of that, by not supporting cutout opacity there is no need for anyhit pro
 The GGX-Smith BXDF implementation has been replaced with excerpts from the MDL SDK libbsdf to support direct lighting of glossy transparent materials as well. That means singular light types will now show proper reflections on glossy transparent objects and even caustics (when the roughness is not too smooth) because hitting backfaces will be directly lit from lights on the transmission side which adds radiance.
 While changing that, support for Specular and GGX-Smith BTDF materials has been added.
 
-Also homogeneous volume scattering is implemented in this example via a random walk through volumes with scattering coefficients the same way as inside the MDL_renderer. (See scene_rtigo12_*.txt files inside the data folder for example scenes).
+Homogeneous volume scattering uses RGB free-flight sampling and a Henyey-Greenstein random walk. With direct lighting enabled, each volume collision also samples a light, applies Beer transmittance along the visible connection, and combines the result with path continuation using multiple importance sampling (MIS). Material boundaries block these shadow connections; refraction is handled by continued paths. See `scene_rtigo12_*.txt` in the `data` folder for example scenes.
 
 Note that mesh and rect lights are now defined with radiant exitance instead of radiant intensity, so with the diffuse EDF these are 1/PI darker than in rtigo10 but match the MDL_renderer.
 
@@ -199,7 +199,7 @@ It implements much of the glTF 2.0 core specification plus quite a number of glT
 
 NEW: It's now a standalone solution because it shows how to use the native CMake LANGUAGES CUDA feature to build an application which uses native CUDA kernels compiled to binary code and called with the CUDA runtime chevron `<<<>>>` operator, as well as OptiX device code translated to OptiX-IR or PTX modules, which is done via a CMake `Object Library`.
 
-To build it, a separate solution needs to be built using the `GLTF_renderer/CMakeLists.txt` directly! It requires OptiX SDK 7.7.0 or newer to build. See more details in the **Building** chapter.
+To build it, a separate solution needs to be built using the `apps/GLTF_renderer/CMakeLists.txt` directly! It requires OptiX SDK 7.7.0 or newer to build. See more details in the **Building** chapter.
 
 Please refer to the specific [README.md](./apps/GLTF_renderer/doc/README.md) inside the `GLTF_renderer/doc` folder for an explanation of its features and limitations.
 
@@ -222,7 +222,7 @@ Additionally in all non-*intro* examples:
 
 In the following paragraphs, the `*` in all `OptiX*` expressions stands for the major and minor OptiX version as 70, 71, 72, 73, 74, 75, 76, 77, 80, 81, 90, 91.
 
-The application framework for all these examples uses GLFW for the window management, GLEW 2.1.0 for the OpenGL functions, DevIL 1.8.0 (optionally 1.7.8) for all image loading and saving, local ImGUI code for the simple GUI, and all non-*intro* examples use ASSIMP to load triangle mesh geometry. *rtigo9_omm* uses the OptiX Toolkit CUDA-based Opacity Micromap (OMM) Baking tool to generate OMMs from cutout opacity textures.
+The application framework for all these examples uses GLFW for the window management, GLEW 2.1.0 for the OpenGL functions, DevIL 1.8.0 (optionally 1.7.8) for all image loading and saving, local ImGUI code for the simple GUI, and the non-*intro* examples other than GLTF_renderer use ASSIMP to load triangle mesh geometry. GLTF_renderer uses fastgltf for glTF assets. *rtigo9_omm* uses the OptiX Toolkit CUDA-based Opacity Micromap (OMM) Baking tool to generate OMMs from cutout opacity textures; GLTF_renderer requires the toolkit's ShaderUtil self-intersection avoidance headers.
 
 GLEW 2.1.0 is required for all examples not named with prefix *intro* for the UUID matching of devices between OpenGL and CUDA which requires a specific OpenGL extension not supported by GLEW 2.0.0. The intro examples compile with GLEW 2.0.0 though.
 
@@ -246,19 +246,19 @@ This can be changed inside the CMakeLists.txt files of the individual examples b
 
 When using the OptiX SDK 8.0.0 and newer, the *MDL_renderer* example will use the [Shader Execution Reordering (SER)](https://d29g4g2dyqv443.cloudfront.net/sites/default/files/akamai/gameworks/ser-whitepaper.pdf) API added in OptiX 8 which will improve the rendering performance on RTX boards with Ada GPUs.
 
-The **GLTF_renderer** must be built as a standalone solution directly from the `GLTF_renderer/CMakeLists.txt` because it uses the native CMake LANGUAGES CUDA feature to build an application which uses native CUDA kernels compiled to binary code and called with the CUDA runtime chevron `<<<>>>` operator, as well as OptiX device code translated to OptiX-IR or PTX modules, which is done via a CMake `Object Library`.
+The **GLTF_renderer** must be built as a standalone solution directly from the `apps/GLTF_renderer/CMakeLists.txt` because it uses the native CMake LANGUAGES CUDA feature to build an application which uses native CUDA kernels compiled to binary code and called with the CUDA runtime chevron `<<<>>>` operator, as well as OptiX device code translated to OptiX-IR or PTX modules, which is done via a CMake `Object Library`.
 
-Also note that the GLTF_renderer OptiX device code modules are only copied into the `GLTF_renderer_core` folder next to the current build target executable when the **INSTALL** target is built. That can be done automatically when enabling it inside the MSVS **Build -> Configuration Manager** dialog. It will then always copy only the changed modules on each build. (I have not found a better automatic method under the multi-target build system, where target file names are only provided as generator expressions). Unfortunately that INSTALL build option needs to be re-enabled every time the CMakeLists.txt is changed. 
+Building the **GLTF_renderer** target automatically stages its matching OptiX device modules in the `GLTF_renderer_core` folder next to the executable for the selected configuration, including after shader-only changes. Only changed modules are copied. Rebuild this target after switching branches so the executable and modules use matching data layouts. **INSTALL** remains available but is not required to run from the build directory.
 
 **Windows**
 
 Pre-requisites:
-* NVIDIA GPU supported by OptiX 7 or newer. (Maxwell GPU or newer, RTX boards highly recommended).
+* NVIDIA GPU supported by the selected OptiX SDK and CUDA build targets (RTX boards recommended). The current CUDA 13.x configuration targets SM 7.5 (Turing) or newer; GLTF_renderer with CUDA 12.x targets SM 6.0 (Pascal) or newer. Older main-solution configurations can target earlier GPUs when supported by their SDK and toolkit.
 * Display drivers supporting OptiX 7 or newer. (Please refer to the individual OptiX Release Notes for the supported driver versions).
 * Visual Studio 2017, 2019 or 2022
 * A CUDA Toolkit compatible with the selected OptiX SDK and compiler toolset. CUDA 13.x builds are supported by the build configuration; GLTF_renderer requires CUDA 12.0 or newer. A minimum version accepted by CMake does not guarantee compatibility with every current dependency or compiler.
 * Any OptiX SDK 7 or newer version (OptiX SDK 8.1.0 recommended. intro_motion_blur requires 7.2.0 or higher, rtigo9_omm requires 7.6.0 or higher).
-* [OptiX Toolkit](https://github.com/NVIDIA/optix-toolkit) for the CUDA Opacity Micromap baking tool used in rtigo9_omm (requires OptiX SDK 7.6.0 or newer).
+* [OptiX Toolkit](https://github.com/NVIDIA/optix-toolkit) for rtigo9_omm's CUDA Opacity Micromap baking tool (requires OptiX SDK 7.6.0 or newer) and GLTF_renderer's ShaderUtil self-intersection avoidance headers.
 * [MDL SDK 2026.0.2 (391700.2276) sources](https://github.com/NVIDIA/MDL-SDK/releases/tag/2026.0.2) or [binary MDL SDK](https://developer.nvidia.com/mdl-sdk-get-started), supporting MDL 1.11, required for the MDL_renderer and MDL_sdf examples. Use matching SDK headers and runtime libraries. The MDL SDK 2023 is supported too. 
 * CMake 3.17 or newer for the main solution, 3.27 or newer for the pinned OptiX Toolkit, and 3.31 or newer for GLTF_renderer. The recent Windows builds used CMake 3.31.9 and Visual Studio 2022 x64.
 
@@ -284,9 +284,9 @@ DevIL:
 
 OptiX Toolkit:
 * `3rdparty.cmd` automatically downloads and builds [OptiX Toolkit v1.3.0](https://github.com/NVIDIA/optix-toolkit/releases/tag/v1.3.0), then installs it into `3rdparty/optix-toolkit`. CMake 3.27 or newer is required.
-* The toolkit and its OptiX 7.6.0 header dependency are pinned to commit revisions and verified with SHA-256 checksums. Only OmmBaking and its required libraries are built in Release and Debug; vcpkg, tests, examples, docs, and PyOptiX are disabled.
+* The toolkit and its OptiX 7.6.0 header dependency are pinned to commit revisions and verified with SHA-256 checksums. OmmBaking, ShaderUtil and their required libraries are built in Release and Debug; vcpkg, tests, examples, docs, and PyOptiX are disabled.
 * `FindOptiXToolkit.cmake` finds the installed headers and selects `lib/OptiXToolkit/CuOmmBaking.lib` for Release or `debug/lib/OptiXToolkit/CuOmmBaking.lib` for Debug. Debug libraries are installed under `3rdparty/optix-toolkit/debug` to preserve both configurations. This release uses a static library, so no `CuOmmBaking.dll` needs to be copied beside the examples.
-* For a separately installed toolkit, set `OPTIX_TOOLKIT_PATH` to its installation directory before configuring the examples.
+* For a separately installed toolkit, set `OPTIX_TOOLKIT_PATH` to its installation directory for rtigo9_omm. For the standalone GLTF_renderer, pass `-DOTK_SIA_INCLUDE_DIR=<header-directory>` to CMake, pointing to the toolkit source's `ShaderUtil/include` directory or an installed `include` directory containing the `OptiXToolkit/ShaderUtil/SelfIntersectionAvoidance` implementation headers. `3rdparty.cmake` installs these headers automatically, including those omitted by the Toolkit 1.3.0 header file set.
 * On Windows, every enabled build configuration must have a matching OMM library. If a Debug library is missing, configuration fails instead of linking the Release library into a Debug app. For a Release-only external toolkit, configure the app solution with `-DCMAKE_CONFIGURATION_TYPES=Release`; otherwise build and install both toolkit configurations.
 * To select CUDA for the dependency build, run, for example, `cmake "-DCUDAToolkit_ROOT=C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v12.6" -P 3rdparty.cmake` from the repository root in the x64 Native Tools prompt. Explicit `CUDAToolkit_ROOT` or `CMAKE_CUDA_COMPILER` settings are forwarded to the toolkit's CMake process and its Visual Studio CUDA integration. With neither set, the script uses `CUDACXX`, `CUDAToolkit_ROOT`, or `CUDA_PATH` environment defaults, or an explicit `CMAKE_GENERATOR_TOOLSET` CUDA selection. Different selections use separate toolkit build caches; the installed libraries still go to the same install prefix and must match the apps' CUDA version.
 * Build the toolkit with the CUDA version selected for the apps. For rtigo9_omm's OMM dependency, `3rdparty.cmake` invokes `apps/rtigo9_omm/cmake/OptixToolkitCudaCompatibility.cmake` after the toolkit selects its CUDA compiler. With CUDA below 13.0, this prepares a version-guarded legacy vector-name mapping in the extracted toolkit header; CUDA 13+ retains its native types. The source archives are unchanged. The guard is evaluated during host and CUDA compilation, so a prepared source tree can also be rebuilt with CUDA 13+ without applying the legacy mapping. Separately built toolkits need equivalent handling when using the affected 1.3.0 sources with older CUDA versions.
@@ -327,12 +327,12 @@ Adding the libraries and data (Yes, this could be done automatically but this is
 * For MDL_renderer and MDL_sdf, copy the matching MDL SDK DLLs as described above.
 * (Optionally the MDL SDK can also build an `nv_freeimage.dll` when setting the MDL_BUILD_FREEIMAGE_PLUGIN CMake variable. The `nv_freeimage.dll` also requires the `FreeImage.dll` which needs to come from the FreeImage installation you picked when building the MDL SDK libraries. To load that plugin instead of the `nv_openimageio.dll`, change the MDL_renderer config.h define USE_OPENIMAGEIO_PLUGIN to 0).
 
-* **IMPORTANT**: Copy the entire contents of `data`, including the `mdl` and `hair` subdirectories, into the folder with the executables (`bin/Release` or `bin/Debug`). Keep that folder as the working directory. The MDL demo's `searchPath "./"` resolves `::mdl::bsdf_diffuse_reflection` to `mdl/bsdf_diffuse_reflection.mdl` there. For GLTF_renderer, also copy `apps/GLTF_renderer/data/sheen_lut.hdr` beside the executable and build the INSTALL target to stage its `GLTF_renderer_core` modules.
+* **IMPORTANT**: Copy the entire contents of `data`, including the `mdl` and `hair` subdirectories, into the folder with the executables (`bin/Release` or `bin/Debug`). Keep that folder as the working directory. The MDL demo's `searchPath "./"` resolves `::mdl::bsdf_diffuse_reflection` to `mdl/bsdf_diffuse_reflection.mdl` there. For GLTF_renderer, also copy `apps/GLTF_renderer/data/sheen_lut.hdr` beside the executable. Building the GLTF_renderer target automatically stages its `GLTF_renderer_core` modules.
 
 **Linux**
 
 Pre-requisites:
-* NVIDIA GPU supported by OptiX 7 or newer (Maxwell GPU or newer, RTX boards highly recommended).
+* NVIDIA GPU supported by the selected OptiX SDK and CUDA build targets (RTX boards recommended). The current CUDA 13.x configuration targets SM 7.5 (Turing) or newer; GLTF_renderer with CUDA 12.x targets SM 6.0 (Pascal) or newer. Older main-solution configurations can target earlier GPUs when supported by their SDK and toolkit.
 * Display drivers supporting OptiX 7 or newer. (Please refer to the individual OptiX Release Notes for the supported driver versions).
 * GCC supported by the selected CUDA Toolkit.
 * A CUDA Toolkit compatible with the selected OptiX SDK and host compiler. The build configuration handles CUDA 12.x and 13.x; GLTF_renderer requires CUDA 12.0 or newer. Refer to the selected SDK's release notes for supported combinations. The Windows build checks described above do not establish Linux compatibility.
@@ -345,7 +345,7 @@ Pre-requisites:
 * The GLTF_renderer example added three github repositories as sub-modules: `fastgltf`, `glm`, `stb`.
 The `fastgltf` repository needs to be built and installed matching the Debug or Release build target of the GLTF_renderer example.
 The glm and stb repositories are header only. Please refer to the `3rdparty/CMake/FindFastGLTF.cmake`, `FindGLM.cmake` and `FindSTB.cmake` for how the build system finds these.
-* OptiX Toolkit (https://github.com/NVIDIA/optix-toolkit) for the CUDA Opacity Micromap baking tool used in rtigo9_omm (requires OptiX SDK 7.6.0). Clone the repository and update its submodules to get the OmmBaking repository included. Set the CMAKE_INSTALL_PREFIX to a path where the bin, include and lib folders of the OptiX Toolkit should be installed. That is the folder specified via the OPTIX_TOOLKIT_PATH environment variable on the CMake command line below when building these examples. Configure and Generate the solution and rebuild the release target. Then build the INSTALL target. Check that the bin, include and lib folders are present inside the folder you selected via CMAKE_INSTALL_PREFIX.
+* OptiX Toolkit (https://github.com/NVIDIA/optix-toolkit) for rtigo9_omm's CUDA Opacity Micromap baking tool (requires OptiX SDK 7.6.0) and GLTF_renderer's ShaderUtil headers. Clone the repository and update its submodules to get the OmmBaking repository included. Set the CMAKE_INSTALL_PREFIX to a path where the bin, include and lib folders of the OptiX Toolkit should be installed. That is the folder specified via the OPTIX_TOOLKIT_PATH environment variable on the CMake command line below when building these examples. Configure and Generate the solution and rebuild the release target. Then build the INSTALL target. Check that the bin, include and lib folders are present inside the folder you selected via CMAKE_INSTALL_PREFIX. For GLTF_renderer, set `OTK_SIA_INCLUDE_DIR` to the ShaderUtil headers as described above; the required self-intersection avoidance implementation headers must also be present.
 * [MDL SDK 2026.0.2 (391700.2276) sources](https://github.com/NVIDIA/MDL-SDK/releases/tag/2026.0.2) or [binary MDL SDK](https://developer.nvidia.com/mdl-sdk-get-started), supporting MDL 1.11, required for the MDL_renderer and MDL_sdf examples. Use matching SDK headers and runtime libraries.
 
 

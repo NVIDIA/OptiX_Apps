@@ -44,6 +44,34 @@
 #endif
 
 
+// CUDA 13 introduced explicitly aligned 64-bit vector types. Use the 16-byte
+// variants to preserve the layout of the legacy types on both toolkit versions.
+#if CUDART_VERSION < 13000
+using longlong4_16a = longlong4;
+using ulonglong4_16a = ulonglong4;
+
+VECTOR_MATH_API longlong4_16a make_longlong4_16a(long long x,
+                                                 long long y,
+                                                 long long z,
+                                                 long long w)
+{
+  return make_longlong4(x, y, z, w);
+}
+
+VECTOR_MATH_API ulonglong4_16a make_ulonglong4_16a(unsigned long long x,
+                                                   unsigned long long y,
+                                                   unsigned long long z,
+                                                   unsigned long long w)
+{
+  return make_ulonglong4(x, y, z, w);
+}
+#endif
+
+static_assert(sizeof(longlong4_16a) == 32 && alignof(longlong4_16a) == 16,
+              "Signed 64-bit vector layout must remain unchanged.");
+static_assert(sizeof(ulonglong4_16a) == 32 && alignof(ulonglong4_16a) == 16,
+              "Unsigned 64-bit vector layout must remain unchanged.");
+
 #ifndef M_PI
 #define M_PI 3.14159265358979323846264338327950288419716939937510
 #endif
@@ -2174,48 +2202,52 @@ VECTOR_MATH_API void setByIndex(longlong3& v, int i, int x)
 }
 
 
-/* longlong4 functions */
+/* longlong4_16a functions */
 /******************************************************************************/
 
 /** additional constructors
 * @{
 */
-VECTOR_MATH_API longlong4 make_longlong4(const long long s)
+VECTOR_MATH_API longlong4_16a make_longlong4_16a(const long long s)
 {
-  return make_longlong4(s, s, s, s);
+  return make_longlong4_16a(s, s, s, s);
 }
-VECTOR_MATH_API longlong4 make_longlong4(const float4& a)
+VECTOR_MATH_API longlong4_16a make_longlong4_16a(const float4& a)
 {
-  return make_longlong4((long long) a.x, (long long) a.y, (long long) a.z, (long long) a.w);
+  return make_longlong4_16a((long long) a.x, (long long) a.y, (long long) a.z, (long long) a.w);
 }
 /** @} */
 
 /** negate */
-VECTOR_MATH_API longlong4 operator-(const longlong4& a)
+VECTOR_MATH_API longlong4_16a operator-(const longlong4_16a& a)
 {
-  return make_longlong4(-a.x, -a.y, -a.z, -a.w);
+  return make_longlong4_16a(-a.x, -a.y, -a.z, -a.w);
 }
 
 /** min */
-VECTOR_MATH_API longlong4 min(const longlong4& a, const longlong4& b)
+VECTOR_MATH_API longlong4_16a min(const longlong4_16a& a,
+                                  const longlong4_16a& b)
 {
-  return make_longlong4(min(a.x, b.x), min(a.y, b.y), min(a.z, b.z), min(a.w, b.w));
+  return make_longlong4_16a(min(a.x, b.x), min(a.y, b.y), min(a.z, b.z), min(a.w, b.w));
 }
 
 /** max */
-VECTOR_MATH_API longlong4 max(const longlong4& a, const longlong4& b)
+VECTOR_MATH_API longlong4_16a max(const longlong4_16a& a,
+                                  const longlong4_16a& b)
 {
-  return make_longlong4(max(a.x, b.x), max(a.y, b.y), max(a.z, b.z), max(a.w, b.w));
+  return make_longlong4_16a(max(a.x, b.x), max(a.y, b.y), max(a.z, b.z), max(a.w, b.w));
 }
 
 /** add
 * @{
 */
-VECTOR_MATH_API longlong4 operator+(const longlong4& a, const longlong4& b)
+VECTOR_MATH_API longlong4_16a operator+(const longlong4_16a& a,
+                                        const longlong4_16a& b)
 {
-  return make_longlong4(a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w);
+  return make_longlong4_16a(a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w);
 }
-VECTOR_MATH_API void operator+=(longlong4& a, const longlong4& b)
+VECTOR_MATH_API void operator+=(longlong4_16a& a,
+                                const longlong4_16a& b)
 {
   a.x += b.x;
   a.y += b.y;
@@ -2227,12 +2259,14 @@ VECTOR_MATH_API void operator+=(longlong4& a, const longlong4& b)
 /** subtract
 * @{
 */
-VECTOR_MATH_API longlong4 operator-(const longlong4& a, const longlong4& b)
+VECTOR_MATH_API longlong4_16a operator-(const longlong4_16a& a,
+                                        const longlong4_16a& b)
 {
-  return make_longlong4(a.x - b.x, a.y - b.y, a.z - b.z, a.w - b.w);
+  return make_longlong4_16a(a.x - b.x, a.y - b.y, a.z - b.z, a.w - b.w);
 }
 
-VECTOR_MATH_API void operator-=(longlong4& a, const longlong4& b)
+VECTOR_MATH_API void operator-=(longlong4_16a& a,
+                                const longlong4_16a& b)
 {
   a.x -= b.x;
   a.y -= b.y;
@@ -2244,19 +2278,23 @@ VECTOR_MATH_API void operator-=(longlong4& a, const longlong4& b)
 /** multiply
 * @{
 */
-VECTOR_MATH_API longlong4 operator*(const longlong4& a, const longlong4& b)
+VECTOR_MATH_API longlong4_16a operator*(const longlong4_16a& a,
+                                        const longlong4_16a& b)
 {
-  return make_longlong4(a.x * b.x, a.y * b.y, a.z * b.z, a.w * b.w);
+  return make_longlong4_16a(a.x * b.x, a.y * b.y, a.z * b.z, a.w * b.w);
 }
-VECTOR_MATH_API longlong4 operator*(const longlong4& a, const long long s)
+VECTOR_MATH_API longlong4_16a operator*(const longlong4_16a& a,
+                                        const long long s)
 {
-  return make_longlong4(a.x * s, a.y * s, a.z * s, a.w * s);
+  return make_longlong4_16a(a.x * s, a.y * s, a.z * s, a.w * s);
 }
-VECTOR_MATH_API longlong4 operator*(const long long s, const longlong4& a)
+VECTOR_MATH_API longlong4_16a operator*(const long long s,
+                                        const longlong4_16a& a)
 {
-  return make_longlong4(a.x * s, a.y * s, a.z * s, a.w * s);
+  return make_longlong4_16a(a.x * s, a.y * s, a.z * s, a.w * s);
 }
-VECTOR_MATH_API void operator*=(longlong4& a, const long long s)
+VECTOR_MATH_API void operator*=(longlong4_16a& a,
+                                const long long s)
 {
   a.x *= s;
   a.y *= s;
@@ -2268,19 +2306,23 @@ VECTOR_MATH_API void operator*=(longlong4& a, const long long s)
 /** divide
 * @{
 */
-VECTOR_MATH_API longlong4 operator/(const longlong4& a, const longlong4& b)
+VECTOR_MATH_API longlong4_16a operator/(const longlong4_16a& a,
+                                        const longlong4_16a& b)
 {
-  return make_longlong4(a.x / b.x, a.y / b.y, a.z / b.z, a.w / b.w);
+  return make_longlong4_16a(a.x / b.x, a.y / b.y, a.z / b.z, a.w / b.w);
 }
-VECTOR_MATH_API longlong4 operator/(const longlong4& a, const long long s)
+VECTOR_MATH_API longlong4_16a operator/(const longlong4_16a& a,
+                                        const long long s)
 {
-  return make_longlong4(a.x / s, a.y / s, a.z / s, a.w / s);
+  return make_longlong4_16a(a.x / s, a.y / s, a.z / s, a.w / s);
 }
-VECTOR_MATH_API longlong4 operator/(const long long s, const longlong4& a)
+VECTOR_MATH_API longlong4_16a operator/(const long long s,
+                                        const longlong4_16a& a)
 {
-  return make_longlong4(s / a.x, s / a.y, s / a.z, s / a.w);
+  return make_longlong4_16a(s / a.x, s / a.y, s / a.z, s / a.w);
 }
-VECTOR_MATH_API void operator/=(longlong4& a, const long long s)
+VECTOR_MATH_API void operator/=(longlong4_16a& a,
+                                const long long s)
 {
   a.x /= s;
   a.y /= s;
@@ -2292,39 +2334,48 @@ VECTOR_MATH_API void operator/=(longlong4& a, const long long s)
 /** clamp
 * @{
 */
-VECTOR_MATH_API longlong4 clamp(const longlong4& v, const long long a, const long long b)
+VECTOR_MATH_API longlong4_16a clamp(const longlong4_16a& v,
+                                    const long long a,
+                                    const long long b)
 {
-  return make_longlong4(clamp(v.x, a, b), clamp(v.y, a, b), clamp(v.z, a, b), clamp(v.w, a, b));
+  return make_longlong4_16a(clamp(v.x, a, b), clamp(v.y, a, b), clamp(v.z, a, b), clamp(v.w, a, b));
 }
 
-VECTOR_MATH_API longlong4 clamp(const longlong4& v, const longlong4& a, const longlong4& b)
+VECTOR_MATH_API longlong4_16a clamp(const longlong4_16a& v,
+                                    const longlong4_16a& a,
+                                    const longlong4_16a& b)
 {
-  return make_longlong4(clamp(v.x, a.x, b.x), clamp(v.y, a.y, b.y), clamp(v.z, a.z, b.z), clamp(v.w, a.w, b.w));
+  return make_longlong4_16a(clamp(v.x, a.x, b.x), clamp(v.y, a.y, b.y), clamp(v.z, a.z, b.z), clamp(v.w, a.w, b.w));
 }
 /** @} */
 
 /** equality
 * @{
 */
-VECTOR_MATH_API bool operator==(const longlong4& a, const longlong4& b)
+VECTOR_MATH_API bool operator==(const longlong4_16a& a,
+                                const longlong4_16a& b)
 {
   return a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w;
 }
 
-VECTOR_MATH_API bool operator!=(const longlong4& a, const longlong4& b)
+VECTOR_MATH_API bool operator!=(const longlong4_16a& a,
+                                const longlong4_16a& b)
 {
   return a.x != b.x || a.y != b.y || a.z != b.z || a.w != b.w;
 }
 /** @} */
 
 /** If used on the device, this could place the the 'v' in local memory */
-VECTOR_MATH_API long long getByIndex(const longlong4& v, int i)
+VECTOR_MATH_API long long getByIndex(const longlong4_16a& v,
+                                     int i)
 {
   return ((long long*) (&v))[i];
 }
 
 /** If used on the device, this could place the the 'v' in local memory */
-VECTOR_MATH_API void setByIndex(longlong4& v, int i, long long x)
+VECTOR_MATH_API void setByIndex(longlong4_16a& v,
+                                int i,
+                                long long x)
 {
   ((long long*) (&v))[i] = x;
 }
@@ -2622,48 +2673,52 @@ VECTOR_MATH_API void setByIndex(ulonglong3& v, int i, unsigned long long x)
 }
 
 
-/* ulonglong4 functions */
+/* ulonglong4_16a functions */
 /******************************************************************************/
 
 /** additional constructors
 * @{
 */
-VECTOR_MATH_API ulonglong4 make_ulonglong4(const unsigned long long s)
+VECTOR_MATH_API ulonglong4_16a make_ulonglong4_16a(const unsigned long long s)
 {
-  return make_ulonglong4(s, s, s, s);
+  return make_ulonglong4_16a(s, s, s, s);
 }
-VECTOR_MATH_API ulonglong4 make_ulonglong4(const float4& a)
+VECTOR_MATH_API ulonglong4_16a make_ulonglong4_16a(const float4& a)
 {
-  return make_ulonglong4((unsigned long long)a.x, (unsigned long long)a.y, (unsigned long long)a.z, (unsigned long long)a.w);
+  return make_ulonglong4_16a((unsigned long long)a.x, (unsigned long long)a.y, (unsigned long long)a.z, (unsigned long long)a.w);
 }
 /** @} */
 
 /** min
 * @{
 */
-VECTOR_MATH_API ulonglong4 min(const ulonglong4& a, const ulonglong4& b)
+VECTOR_MATH_API ulonglong4_16a min(const ulonglong4_16a& a,
+                                   const ulonglong4_16a& b)
 {
-  return make_ulonglong4(min(a.x, b.x), min(a.y, b.y), min(a.z, b.z), min(a.w, b.w));
+  return make_ulonglong4_16a(min(a.x, b.x), min(a.y, b.y), min(a.z, b.z), min(a.w, b.w));
 }
 /** @} */
 
 /** max
 * @{
 */
-VECTOR_MATH_API ulonglong4 max(const ulonglong4& a, const ulonglong4& b)
+VECTOR_MATH_API ulonglong4_16a max(const ulonglong4_16a& a,
+                                   const ulonglong4_16a& b)
 {
-  return make_ulonglong4(max(a.x, b.x), max(a.y, b.y), max(a.z, b.z), max(a.w, b.w));
+  return make_ulonglong4_16a(max(a.x, b.x), max(a.y, b.y), max(a.z, b.z), max(a.w, b.w));
 }
 /** @} */
 
 /** add
 * @{
 */
-VECTOR_MATH_API ulonglong4 operator+(const ulonglong4& a, const ulonglong4& b)
+VECTOR_MATH_API ulonglong4_16a operator+(const ulonglong4_16a& a,
+                                         const ulonglong4_16a& b)
 {
-  return make_ulonglong4(a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w);
+  return make_ulonglong4_16a(a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w);
 }
-VECTOR_MATH_API void operator+=(ulonglong4& a, const ulonglong4& b)
+VECTOR_MATH_API void operator+=(ulonglong4_16a& a,
+                                const ulonglong4_16a& b)
 {
   a.x += b.x;
   a.y += b.y;
@@ -2675,12 +2730,14 @@ VECTOR_MATH_API void operator+=(ulonglong4& a, const ulonglong4& b)
 /** subtract
 * @{
 */
-VECTOR_MATH_API ulonglong4 operator-(const ulonglong4& a, const ulonglong4& b)
+VECTOR_MATH_API ulonglong4_16a operator-(const ulonglong4_16a& a,
+                                         const ulonglong4_16a& b)
 {
-  return make_ulonglong4(a.x - b.x, a.y - b.y, a.z - b.z, a.w - b.w);
+  return make_ulonglong4_16a(a.x - b.x, a.y - b.y, a.z - b.z, a.w - b.w);
 }
 
-VECTOR_MATH_API void operator-=(ulonglong4& a, const ulonglong4& b)
+VECTOR_MATH_API void operator-=(ulonglong4_16a& a,
+                                const ulonglong4_16a& b)
 {
   a.x -= b.x;
   a.y -= b.y;
@@ -2692,19 +2749,23 @@ VECTOR_MATH_API void operator-=(ulonglong4& a, const ulonglong4& b)
 /** multiply
 * @{
 */
-VECTOR_MATH_API ulonglong4 operator*(const ulonglong4& a, const ulonglong4& b)
+VECTOR_MATH_API ulonglong4_16a operator*(const ulonglong4_16a& a,
+                                         const ulonglong4_16a& b)
 {
-  return make_ulonglong4(a.x * b.x, a.y * b.y, a.z * b.z, a.w * b.w);
+  return make_ulonglong4_16a(a.x * b.x, a.y * b.y, a.z * b.z, a.w * b.w);
 }
-VECTOR_MATH_API ulonglong4 operator*(const ulonglong4& a, const unsigned long long s)
+VECTOR_MATH_API ulonglong4_16a operator*(const ulonglong4_16a& a,
+                                         const unsigned long long s)
 {
-  return make_ulonglong4(a.x * s, a.y * s, a.z * s, a.w * s);
+  return make_ulonglong4_16a(a.x * s, a.y * s, a.z * s, a.w * s);
 }
-VECTOR_MATH_API ulonglong4 operator*(const unsigned long long s, const ulonglong4& a)
+VECTOR_MATH_API ulonglong4_16a operator*(const unsigned long long s,
+                                         const ulonglong4_16a& a)
 {
-  return make_ulonglong4(a.x * s, a.y * s, a.z * s, a.w * s);
+  return make_ulonglong4_16a(a.x * s, a.y * s, a.z * s, a.w * s);
 }
-VECTOR_MATH_API void operator*=(ulonglong4& a, const unsigned long long s)
+VECTOR_MATH_API void operator*=(ulonglong4_16a& a,
+                                const unsigned long long s)
 {
   a.x *= s;
   a.y *= s;
@@ -2716,19 +2777,23 @@ VECTOR_MATH_API void operator*=(ulonglong4& a, const unsigned long long s)
 /** divide
 * @{
 */
-VECTOR_MATH_API ulonglong4 operator/(const ulonglong4& a, const ulonglong4& b)
+VECTOR_MATH_API ulonglong4_16a operator/(const ulonglong4_16a& a,
+                                         const ulonglong4_16a& b)
 {
-  return make_ulonglong4(a.x / b.x, a.y / b.y, a.z / b.z, a.w / b.w);
+  return make_ulonglong4_16a(a.x / b.x, a.y / b.y, a.z / b.z, a.w / b.w);
 }
-VECTOR_MATH_API ulonglong4 operator/(const ulonglong4& a, const unsigned long long s)
+VECTOR_MATH_API ulonglong4_16a operator/(const ulonglong4_16a& a,
+                                         const unsigned long long s)
 {
-  return make_ulonglong4(a.x / s, a.y / s, a.z / s, a.w / s);
+  return make_ulonglong4_16a(a.x / s, a.y / s, a.z / s, a.w / s);
 }
-VECTOR_MATH_API ulonglong4 operator/(const unsigned long long s, const ulonglong4& a)
+VECTOR_MATH_API ulonglong4_16a operator/(const unsigned long long s,
+                                         const ulonglong4_16a& a)
 {
-  return make_ulonglong4(s / a.x, s / a.y, s / a.z, s / a.w);
+  return make_ulonglong4_16a(s / a.x, s / a.y, s / a.z, s / a.w);
 }
-VECTOR_MATH_API void operator/=(ulonglong4& a, const unsigned long long s)
+VECTOR_MATH_API void operator/=(ulonglong4_16a& a,
+                                const unsigned long long s)
 {
   a.x /= s;
   a.y /= s;
@@ -2740,26 +2805,32 @@ VECTOR_MATH_API void operator/=(ulonglong4& a, const unsigned long long s)
 /** clamp
 * @{
 */
-VECTOR_MATH_API ulonglong4 clamp(const ulonglong4& v, const unsigned long long a, const unsigned long long b)
+VECTOR_MATH_API ulonglong4_16a clamp(const ulonglong4_16a& v,
+                                     const unsigned long long a,
+                                     const unsigned long long b)
 {
-  return make_ulonglong4(clamp(v.x, a, b), clamp(v.y, a, b), clamp(v.z, a, b), clamp(v.w, a, b));
+  return make_ulonglong4_16a(clamp(v.x, a, b), clamp(v.y, a, b), clamp(v.z, a, b), clamp(v.w, a, b));
 }
 
-VECTOR_MATH_API ulonglong4 clamp(const ulonglong4& v, const ulonglong4& a, const ulonglong4& b)
+VECTOR_MATH_API ulonglong4_16a clamp(const ulonglong4_16a& v,
+                                     const ulonglong4_16a& a,
+                                     const ulonglong4_16a& b)
 {
-  return make_ulonglong4(clamp(v.x, a.x, b.x), clamp(v.y, a.y, b.y), clamp(v.z, a.z, b.z), clamp(v.w, a.w, b.w));
+  return make_ulonglong4_16a(clamp(v.x, a.x, b.x), clamp(v.y, a.y, b.y), clamp(v.z, a.z, b.z), clamp(v.w, a.w, b.w));
 }
 /** @} */
 
 /** equality
 * @{
 */
-VECTOR_MATH_API bool operator==(const ulonglong4& a, const ulonglong4& b)
+VECTOR_MATH_API bool operator==(const ulonglong4_16a& a,
+                                const ulonglong4_16a& b)
 {
   return a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w;
 }
 
-VECTOR_MATH_API bool operator!=(const ulonglong4& a, const ulonglong4& b)
+VECTOR_MATH_API bool operator!=(const ulonglong4_16a& a,
+                                const ulonglong4_16a& b)
 {
   return a.x != b.x || a.y != b.y || a.z != b.z || a.w != b.w;
 }
@@ -2767,14 +2838,17 @@ VECTOR_MATH_API bool operator!=(const ulonglong4& a, const ulonglong4& b)
 
 /** If used on the device, this could place the 'v' in local memory
 */
-VECTOR_MATH_API unsigned long long getByIndex(const ulonglong4& v, unsigned int i)
+VECTOR_MATH_API unsigned long long getByIndex(const ulonglong4_16a& v,
+                                              unsigned int i)
 {
   return ((unsigned long long*)(&v))[i];
 }
 
 /** If used on the device, this could place the 'v' in local memory
 */
-VECTOR_MATH_API void setByIndex(ulonglong4& v, int i, unsigned long long x)
+VECTOR_MATH_API void setByIndex(ulonglong4_16a& v,
+                                int i,
+                                unsigned long long x)
 {
   ((unsigned long long*)(&v))[i] = x;
 }
@@ -2813,11 +2887,11 @@ VECTOR_MATH_API longlong2 make_longlong2(const longlong3& v0)
 {
   return make_longlong2(v0.x, v0.y);
 }
-VECTOR_MATH_API longlong2 make_longlong2(const longlong4& v0)
+VECTOR_MATH_API longlong2 make_longlong2(const longlong4_16a& v0)
 {
   return make_longlong2(v0.x, v0.y);
 }
-VECTOR_MATH_API longlong3 make_longlong3(const longlong4& v0)
+VECTOR_MATH_API longlong3 make_longlong3(const longlong4_16a& v0)
 {
   return make_longlong3(v0.x, v0.y, v0.z);
 }
@@ -2825,11 +2899,11 @@ VECTOR_MATH_API ulonglong2 make_ulonglong2(const ulonglong3& v0)
 {
   return make_ulonglong2(v0.x, v0.y);
 }
-VECTOR_MATH_API ulonglong2 make_ulonglong2(const ulonglong4& v0)
+VECTOR_MATH_API ulonglong2 make_ulonglong2(const ulonglong4_16a& v0)
 {
   return make_ulonglong2(v0.x, v0.y);
 }
-VECTOR_MATH_API ulonglong3 make_ulonglong3(const ulonglong4& v0)
+VECTOR_MATH_API ulonglong3 make_ulonglong3(const ulonglong4_16a& v0)
 {
   return make_ulonglong3(v0.x, v0.y, v0.z);
 }
@@ -2926,29 +3000,38 @@ VECTOR_MATH_API longlong3 make_longlong3(const longlong2& v0, const long long v1
 {
   return make_longlong3(v0.x, v0.y, v1);
 }
-VECTOR_MATH_API longlong4 make_longlong4(const long long v0, const long long v1, const longlong2& v2)
+VECTOR_MATH_API longlong4_16a make_longlong4_16a(const long long v0,
+                                                 const long long v1,
+                                                 const longlong2& v2)
 {
-  return make_longlong4(v0, v1, v2.x, v2.y);
+  return make_longlong4_16a(v0, v1, v2.x, v2.y);
 }
-VECTOR_MATH_API longlong4 make_longlong4(const long long v0, const longlong2& v1, const long long v2)
+VECTOR_MATH_API longlong4_16a make_longlong4_16a(const long long v0,
+                                                 const longlong2& v1,
+                                                 const long long v2)
 {
-  return make_longlong4(v0, v1.x, v1.y, v2);
+  return make_longlong4_16a(v0, v1.x, v1.y, v2);
 }
-VECTOR_MATH_API longlong4 make_longlong4(const longlong2& v0, const long long v1, const long long v2)
+VECTOR_MATH_API longlong4_16a make_longlong4_16a(const longlong2& v0,
+                                                 const long long v1,
+                                                 const long long v2)
 {
-  return make_longlong4(v0.x, v0.y, v1, v2);
+  return make_longlong4_16a(v0.x, v0.y, v1, v2);
 }
-VECTOR_MATH_API longlong4 make_longlong4(const long long v0, const longlong3& v1)
+VECTOR_MATH_API longlong4_16a make_longlong4_16a(const long long v0,
+                                                 const longlong3& v1)
 {
-  return make_longlong4(v0, v1.x, v1.y, v1.z);
+  return make_longlong4_16a(v0, v1.x, v1.y, v1.z);
 }
-VECTOR_MATH_API longlong4 make_longlong4(const longlong3& v0, const long long v1)
+VECTOR_MATH_API longlong4_16a make_longlong4_16a(const longlong3& v0,
+                                                 const long long v1)
 {
-  return make_longlong4(v0.x, v0.y, v0.z, v1);
+  return make_longlong4_16a(v0.x, v0.y, v0.z, v1);
 }
-VECTOR_MATH_API longlong4 make_longlong4(const longlong2& v0, const longlong2& v1)
+VECTOR_MATH_API longlong4_16a make_longlong4_16a(const longlong2& v0,
+                                                 const longlong2& v1)
 {
-  return make_longlong4(v0.x, v0.y, v1.x, v1.y);
+  return make_longlong4_16a(v0.x, v0.y, v1.x, v1.y);
 }
 VECTOR_MATH_API ulonglong3 make_ulonglong3(const unsigned long long v0, const ulonglong2& v1)
 {
@@ -2958,29 +3041,38 @@ VECTOR_MATH_API ulonglong3 make_ulonglong3(const ulonglong2& v0, const unsigned 
 {
   return make_ulonglong3(v0.x, v0.y, v1);
 }
-VECTOR_MATH_API ulonglong4 make_ulonglong4(const unsigned long long v0, const unsigned long long v1, const ulonglong2& v2)
+VECTOR_MATH_API ulonglong4_16a make_ulonglong4_16a(const unsigned long long v0,
+                                                   const unsigned long long v1,
+                                                   const ulonglong2& v2)
 {
-  return make_ulonglong4(v0, v1, v2.x, v2.y);
+  return make_ulonglong4_16a(v0, v1, v2.x, v2.y);
 }
-VECTOR_MATH_API ulonglong4 make_ulonglong4(const unsigned long long v0, const ulonglong2& v1, const unsigned long long v2)
+VECTOR_MATH_API ulonglong4_16a make_ulonglong4_16a(const unsigned long long v0,
+                                                   const ulonglong2& v1,
+                                                   const unsigned long long v2)
 {
-  return make_ulonglong4(v0, v1.x, v1.y, v2);
+  return make_ulonglong4_16a(v0, v1.x, v1.y, v2);
 }
-VECTOR_MATH_API ulonglong4 make_ulonglong4(const ulonglong2& v0, const unsigned long long v1, const unsigned long long v2)
+VECTOR_MATH_API ulonglong4_16a make_ulonglong4_16a(const ulonglong2& v0,
+                                                   const unsigned long long v1,
+                                                   const unsigned long long v2)
 {
-  return make_ulonglong4(v0.x, v0.y, v1, v2);
+  return make_ulonglong4_16a(v0.x, v0.y, v1, v2);
 }
-VECTOR_MATH_API ulonglong4 make_ulonglong4(const unsigned long long v0, const ulonglong3& v1)
+VECTOR_MATH_API ulonglong4_16a make_ulonglong4_16a(const unsigned long long v0,
+                                                   const ulonglong3& v1)
 {
-  return make_ulonglong4(v0, v1.x, v1.y, v1.z);
+  return make_ulonglong4_16a(v0, v1.x, v1.y, v1.z);
 }
-VECTOR_MATH_API ulonglong4 make_ulonglong4(const ulonglong3& v0, const unsigned long long v1)
+VECTOR_MATH_API ulonglong4_16a make_ulonglong4_16a(const ulonglong3& v0,
+                                                   const unsigned long long v1)
 {
-  return make_ulonglong4(v0.x, v0.y, v0.z, v1);
+  return make_ulonglong4_16a(v0.x, v0.y, v0.z, v1);
 }
-VECTOR_MATH_API ulonglong4 make_ulonglong4(const ulonglong2& v0, const ulonglong2& v1)
+VECTOR_MATH_API ulonglong4_16a make_ulonglong4_16a(const ulonglong2& v0,
+                                                   const ulonglong2& v1)
 {
-  return make_ulonglong4(v0.x, v0.y, v1.x, v1.y);
+  return make_ulonglong4_16a(v0.x, v0.y, v1.x, v1.y);
 }
 VECTOR_MATH_API float3 make_float3(const float2& v0, const float v1)
 {

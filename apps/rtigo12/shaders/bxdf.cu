@@ -59,6 +59,8 @@ extern "C" __global__ void __closesthit__bxdf()
   // bxdf() is just a black hole.
   // No need to calculate extinction.
   // No need to set throughput or pdf. The path ends here.
-  thePrd->radiance  = make_float3(0.0f); 
+  // Preserve radiance accumulated before this absorbing hit: thePrd->radiance 
+  // holds the total contribution accumulated along the path, including NEE
+  // at earlier surface or volume hits.
   thePrd->eventType = BSDF_EVENT_ABSORB;
 }

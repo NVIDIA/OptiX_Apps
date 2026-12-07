@@ -35,6 +35,7 @@
 #include "shader_common.h"
 #include "transform.h"
 #include "vector_math.h"
+#include "volume_transport.h"
 
 extern "C" {
   __constant__ LaunchParameters theLaunchParameters;
@@ -45,39 +46,17 @@ extern "C" __global__ void __miss__shadow()
   optixSetPayload_0(1); // isVisible != 0
 }
 
-#if 0 // HACK Implement volume scattering
-// Take the step along the volume scattering random walk.
-__forceinline__ __device__ void stepVolume(PerRayData* thePrd)
-{
-  // Calculate the new position at the end of the random walk ray segment.
-  thePrd->pos += thePrd->wi * thePrd->distance;
-
-  // Change the throughput along the random walk according to the current extinction and the sampled density.
-  const float3 transmittance = expf(thePrd->sigma_t * -thePrd->distance);
-  
-  const float pdf = dot(thePrd->pdfVolume, thePrd->sigma_t * transmittance);
-  
-  thePrd->throughput *= make_float3(thePrd->stack[thePrd->idxStack].scattering_bias) * transmittance / pdf;
-
-  // Indicate that the random walk missed.
-  thePrd->flags |= FLAG_VOLUME_SCATTERING_MISS;
-
-  // Increment the number of steps done for the random walk
-  ++thePrd->walk;
-}
-#endif // FIXME Implement volume scattering.
-
 // Not actually a light. Never appears inside the sysLightDefinitions.
 extern "C" __global__ void __miss__env_null()
 {
   // Get the current rtPayload pointer from the unsigned int payload registers p0 and p1.
   PerRayData* thePrd = mergePointer(optixGetPayload_0(), optixGetPayload_1());
 
-  //if (thePrd->flags & FLAG_VOLUME_SCATTERING)
-  //{
-  //  stepVolume(thePrd);
-  //  return; // Continue the random walk.
-  //}
+  if (thePrd->flags & FLAG_VOLUME_SCATTERING)
+  {
+    stepVolume(thePrd);
+    return;
+  }
 
   // The null environment adds nothing to the radiance.
   thePrd->typeEvent = BSDF_EVENT_ABSORB;
@@ -89,11 +68,11 @@ extern "C" __global__ void __miss__env_constant()
   // Get the current rtPayload pointer from the unsigned int payload registers p0 and p1.
   PerRayData* thePrd = mergePointer(optixGetPayload_0(), optixGetPayload_1());
 
-  //if (thePrd->flags & FLAG_VOLUME_SCATTERING)
-  //{
-  //  stepVolume(thePrd);
-  //  return; // Continue the random walk.
-  //}
+  if (thePrd->flags & FLAG_VOLUME_SCATTERING)
+  {
+    stepVolume(thePrd);
+    return;
+  }
 
   // The environment light is always in the first element.
   float3 emission = theLaunchParameters.lightDefinitions[0].emission; // Constant emission.
@@ -102,7 +81,7 @@ extern "C" __global__ void __miss__env_constant()
   {
     // If the last surface intersection was diffuse or glossy which was directly lit with multiple importance sampling,
     // then calculate implicit light emission with multiple importance sampling as well.
-    const float weightMIS = (thePrd->typeEvent & (BSDF_EVENT_DIFFUSE | BSDF_EVENT_GLOSSY))
+    const float weightMIS = (thePrd->typeEvent & (BSDF_EVENT_DIFFUSE | BSDF_EVENT_GLOSSY | BSDF_EVENT_VOLUME))
                           ? balanceHeuristic(thePrd->pdf, 0.25f * M_1_PIf)
                           : 1.0f;
 
@@ -119,11 +98,11 @@ extern "C" __global__ void __miss__env_sphere()
   // Get the current rtPayload pointer from the unsigned int payload registers p0 and p1.
   PerRayData* thePrd = mergePointer(optixGetPayload_0(), optixGetPayload_1());
 
-  //if (thePrd->flags & FLAG_VOLUME_SCATTERING)
-  //{
-  //  stepVolume(thePrd);
-  //  return; // Continue the random walk.
-  //}
+  if (thePrd->flags & FLAG_VOLUME_SCATTERING)
+  {
+    stepVolume(thePrd);
+    return;
+  }
 
   // The environment light is always in the first element.
   const LightDefinition& light = theLaunchParameters.lightDefinitions[0];
@@ -144,10 +123,13 @@ extern "C" __global__ void __miss__env_sphere()
   {
     // If the last surface intersection was a diffuse event which was directly lit with multiple importance sampling,
     // then calculate implicit light emission with multiple importance sampling as well.
-    if (thePrd->typeEvent & (BSDF_EVENT_DIFFUSE | BSDF_EVENT_GLOSSY))
+    if (thePrd->typeEvent & (BSDF_EVENT_DIFFUSE | BSDF_EVENT_GLOSSY | BSDF_EVENT_VOLUME))
     {
       // For simplicity we pretend that we perfectly importance-sampled the actual texture-filtered environment map
       // and not the Gaussian smoothed one used to actually generate the CDFs.
+      // This approximates the light sampler's actual CDF density and can bias MIS.
+      // For an exact weight, evaluate the CDF interval probabilities at this UV
+      // and convert to solid-angle density, matching the light sampling routine.
       const float pdfLight = intensity(emission) * light.invIntegral;
       
       emission *= balanceHeuristic(thePrd->pdf, pdfLight);

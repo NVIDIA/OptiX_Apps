@@ -44,6 +44,7 @@
 #include <sstream>
 #include <filesystem>
 #include <map>
+#include <utility>
 
 #ifdef __linux__
   #include <dlfcn.h> // RTLD_NOW
@@ -257,6 +258,7 @@ Application::Application(GLFWwindow* window,
   m_interop   = options.getInterop();
   m_punctual  = options.getPunctual();
   m_missID    = options.getMiss();
+  m_showTriangleEdges = options.getTriangleEdges();
   m_pathEnv   = options.getEnvironment();
 
   m_iterations.resize(MAX_LAUNCHES); // The size of this vector must always be greater or equal to m_launches. Just size it once to the maximum.
@@ -317,6 +319,13 @@ Application::Application(GLFWwindow* window,
   //  The feature doesn't work in Wayland."
   io.ConfigFlags |= ImGuiConfigFlags_ViewportsEnable; // Enable Multi-Viewport/Platform Windows"
 #endif
+  if (options.getSmokeTest())
+  {
+    // Hidden UI validation must not overwrite the user's workspace layout or
+    // create visible platform windows outside the hidden test window.
+    io.IniFilename = nullptr;
+    io.ConfigFlags &= ~ImGuiConfigFlags_ViewportsEnable;
+  }
   io.ConfigWindowsResizeFromEdges      = true; // More consistent window resize behavior, esp. when using multi-viewports.
   io.ConfigWindowsMoveFromTitleBarOnly = true; // Prevent moving the GUI window when inadvertently clicking on an empty space.
 
@@ -418,6 +427,17 @@ void Application::initRenderer(const bool first)
     updateLaunchParameters();
   }
 
+  // Dense subsurface paths need many more events than ordinary surface paths.
+  // Keep the existing default for other assets; this remains editable in System.
+  if (m_launchParameters.pathLengths.y == 6 && std::any_of(m_materials.begin(), m_materials.end(), [](const MaterialData& m)
+      {
+        return (m.flags & FLAG_KHR_MATERIALS_VOLUME) && m.thicknessFactor > 0.0f &&
+               m.transmissionFactor > 0.0f && m.scatterStrengthFactor > 0.0f;
+      }))
+  {
+    m_launchParameters.pathLengths.y = 64;
+  }
+
   m_isDirtyScene = false;
 
   // In case there was no camera inside the asset, this places and centers 
@@ -509,6 +529,8 @@ void Application::updateProjectionMatrix()
 
 void Application::updateVertexAttributes()
 {
+  // Display scaling changes the conversion from viewport to render pixel width.
+  invalidateTriangleEdges();
   // This routine calculates the vertex attributes for the diplay routine.
   // It calculates screen space vertex coordinates to display the full rendered image 
   // in the correct aspect ratio independently of the window client size. 
@@ -1165,6 +1187,7 @@ void Application::initOptiX()
 
 void Application::updateBuffers()
 {
+  releaseTriangleEdgeBuffers();
   // Set the render resolution.
   m_launchParameters.resolution = m_resolution;
 
@@ -1406,7 +1429,121 @@ bool Application::render()
       break;
   }
 
+  if (repaint)
+  {
+    updateTriangleEdges(); // Independent camera visibility, never a material-picking launch.
+  }
+
   return repaint;
+}
+
+void Application::invalidateTriangleEdges()
+{
+  m_launchParameters.triangleEdgeIteration = 0u;
+  m_triangleEdgesValid = false;
+}
+
+void Application::releaseTriangleEdgeBuffers()
+{
+  if (m_triangleEdgeGraphicsResource != nullptr)
+  {
+    CU_CHECK( cuGraphicsUnregisterResource(m_triangleEdgeGraphicsResource) );
+    m_triangleEdgeGraphicsResource = nullptr;
+  }
+  if (m_launchParameters.bufferTriangleEdges != nullptr)
+  {
+    CUDA_CHECK( cudaFree(m_launchParameters.bufferTriangleEdges) );
+    m_launchParameters.bufferTriangleEdges = nullptr;
+  }
+  if (m_triangleEdgeTexture != 0)
+  {
+    glDeleteTextures(1, &m_triangleEdgeTexture);
+    m_triangleEdgeTexture = 0;
+  }
+  m_triangleEdgeHost.clear();
+  m_triangleEdgeResolution = make_int2(0);
+  invalidateTriangleEdges();
+}
+
+void Application::updateTriangleEdges()
+{
+  if (!m_showTriangleEdges || m_launchParameters.handle == 0)
+  {
+    return;
+  }
+
+  const size_t numPixels = size_t(m_resolution.x) * size_t(m_resolution.y);
+  if (m_triangleEdgeResolution.x != m_resolution.x || m_triangleEdgeResolution.y != m_resolution.y)
+  {
+    releaseTriangleEdgeBuffers();
+    CUDA_CHECK( cudaMalloc(reinterpret_cast<void**>(&m_launchParameters.bufferTriangleEdges), numPixels * sizeof(float)) );
+
+    glGenTextures(1, &m_triangleEdgeTexture);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, m_triangleEdgeTexture);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_R32F, m_resolution.x, m_resolution.y, 0, GL_RED, GL_FLOAT, nullptr);
+    glActiveTexture(GL_TEXTURE0);
+
+    if (m_interop == INTEROP_OFF)
+    {
+      m_triangleEdgeHost.resize(numPixels);
+    }
+    else
+    {
+      glFinish();
+      CU_CHECK( cuGraphicsGLRegisterImage(&m_triangleEdgeGraphicsResource, m_triangleEdgeTexture,
+                                         GL_TEXTURE_2D, CU_GRAPHICS_REGISTER_FLAGS_WRITE_DISCARD) );
+    }
+    m_triangleEdgeResolution = m_resolution;
+  }
+
+  // Refine antialiasing independently of beauty; a static overlay can converge and stop.
+  if (m_launchParameters.triangleEdgeIteration >= 64u)
+  {
+    return;
+  }
+  const float displayScale = std::min(1.0f, std::min(float(m_width) / float(m_resolution.x),
+                                                  float(m_height) / float(m_resolution.y)));
+  m_launchParameters.triangleEdgeWidth = m_triangleEdgeWidth / displayScale;
+  CUDA_CHECK( cudaMemcpyAsync(m_d_launchParameters, &m_launchParameters, sizeof(LaunchParameters),
+                              cudaMemcpyHostToDevice, m_cudaStream) );
+  OPTIX_CHECK( m_api.optixLaunch(m_pipeline, m_cudaStream, reinterpret_cast<CUdeviceptr>(m_d_launchParameters),
+                                sizeof(LaunchParameters), &m_triangleEdgeSbt, m_resolution.x, m_resolution.y, 1) );
+
+  if (m_interop == INTEROP_OFF)
+  {
+    CUDA_CHECK( cudaMemcpy(m_triangleEdgeHost.data(), m_launchParameters.bufferTriangleEdges,
+                           numPixels * sizeof(float), cudaMemcpyDeviceToHost) );
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, m_triangleEdgeTexture);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, m_resolution.x, m_resolution.y,
+                    GL_RED, GL_FLOAT, m_triangleEdgeHost.data());
+    glActiveTexture(GL_TEXTURE0);
+  }
+  else
+  {
+    CUarray array = nullptr;
+    CU_CHECK( cuGraphicsMapResources(1, &m_triangleEdgeGraphicsResource, m_cudaStream) );
+    CU_CHECK( cuGraphicsSubResourceGetMappedArray(&array, m_triangleEdgeGraphicsResource, 0, 0) );
+    CUDA_MEMCPY3D copy = {};
+    copy.srcMemoryType = CU_MEMORYTYPE_DEVICE;
+    copy.srcDevice = reinterpret_cast<CUdeviceptr>(m_launchParameters.bufferTriangleEdges);
+    copy.srcPitch = m_resolution.x * sizeof(float);
+    copy.srcHeight = m_resolution.y;
+    copy.dstMemoryType = CU_MEMORYTYPE_ARRAY;
+    copy.dstArray = array;
+    copy.WidthInBytes = m_resolution.x * sizeof(float);
+    copy.Height = m_resolution.y;
+    copy.Depth = 1;
+    CU_CHECK( cuMemcpy3DAsync(&copy, m_cudaStream) );
+    CU_CHECK( cuGraphicsUnmapResources(1, &m_triangleEdgeGraphicsResource, m_cudaStream) );
+  }
+  ++m_launchParameters.triangleEdgeIteration;
+  m_triangleEdgesValid = true;
 }
 
 void Application::display()
@@ -1416,6 +1553,10 @@ void Application::display()
   glActiveTexture(GL_TEXTURE0);
   glBindTexture(GL_TEXTURE_2D, m_hdrTexture);
 
+  glActiveTexture(GL_TEXTURE1);
+  glBindTexture(GL_TEXTURE_2D, m_triangleEdgeTexture);
+  glActiveTexture(GL_TEXTURE0);
+
   glBindBuffer(GL_ARRAY_BUFFER, m_vboAttributes);
   glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m_vboIndices);
 
@@ -1423,6 +1564,8 @@ void Application::display()
   glEnableVertexAttribArray(m_locAttrTexCoord);
 
   glUseProgram(m_glslProgram);
+  glUniform1i(m_locTriangleEdgesEnabled, m_showTriangleEdges && m_triangleEdgesValid ? 1 : 0);
+  glUniform3fv(m_locTriangleEdgeColor, 1, m_triangleEdgeColor);
   
   glDrawElements(GL_TRIANGLES, (GLsizei) 6, GL_UNSIGNED_INT, (const GLvoid*) 0);
 
@@ -1492,6 +1635,9 @@ void Application::initGLSL()
   static const std::string fsSource =
     "#version 330\n"
     "uniform sampler2D samplerHDR;\n"
+    "uniform sampler2D samplerTriangleEdges;\n"
+    "uniform bool triangleEdgesEnabled;\n"
+    "uniform vec3 triangleEdgeColor;\n"
     "uniform vec3  colorBalance;\n"
     "uniform float invWhitePoint;\n"
     "uniform float burnHighlights;\n"
@@ -1513,6 +1659,11 @@ void Application::initGLSL()
     "    ldrColor = max(mix(pow(ldrColor, vec3(crushBlacks)), ldrColor, sqrt(luminance)), 0.0);\n"
     "  }\n"
     "  ldrColor = pow(ldrColor, vec3(invGamma));\n"
+    "  if (triangleEdgesEnabled)\n"
+    "  {\n"
+    "    float coverage = clamp(texture(samplerTriangleEdges, varTexCoord).r, 0.0, 1.0);\n"
+    "    ldrColor = mix(ldrColor, triangleEdgeColor, coverage);\n"
+    "  }\n"
     "  outColor = vec4(ldrColor, 1.0);\n"
     "}\n";
 
@@ -1579,6 +1730,9 @@ void Application::initGLSL()
       MY_ASSERT(m_locProjection != -1);
 
       glUniform1i(glGetUniformLocation(m_glslProgram, "samplerHDR"), 0); // Always using texture image unit 0 for the display texture.
+      glUniform1i(glGetUniformLocation(m_glslProgram, "samplerTriangleEdges"), 1);
+      m_locTriangleEdgesEnabled = glGetUniformLocation(m_glslProgram, "triangleEdgesEnabled");
+      m_locTriangleEdgeColor = glGetUniformLocation(m_glslProgram, "triangleEdgeColor");
 
       glUniform1f(glGetUniformLocation(m_glslProgram, "invGamma"),       1.0f / m_gamma);
       glUniform3f(glGetUniformLocation(m_glslProgram, "colorBalance"),   m_colorBalance.x, m_colorBalance.y, m_colorBalance.z);
@@ -1633,6 +1787,19 @@ void Application::guiWindow()
   ImGuiWindowFlags window_flags = 0;
   ImGui::Begin("GLTF_renderer", nullptr, window_flags); // No bool flag to omit the close button.
   ImGui::PushItemWidth(-170.0f * m_fontScale); // Right-aligned, keep pixels for the labels.
+
+  if (m_pathAsset.empty())
+  {
+    ImGui::TextUnformatted("No asset loaded");
+  }
+  else
+  {
+    const std::string assetName = m_pathAsset.filename().u8string();
+    const std::string assetPath = std::filesystem::absolute(m_pathAsset).lexically_normal().u8string();
+    ImGui::TextWrapped("File: %s", assetName.c_str());
+    ImGui::TextWrapped("Path: %s", assetPath.c_str());
+  }
+  ImGui::Separator();
 
   if (ImGui::CollapsingHeader("Help"))
   { 
@@ -1730,7 +1897,12 @@ void Application::guiWindow()
     }
     if (ImGui::DragFloat("Scene Epsilon", &m_epsilonFactor, 1.0f, 0.0f, 10000.0f))
     {
-      m_launchParameters.sceneEpsilon = m_epsilonFactor * SCENE_EPSILON_SCALE;
+      const float sceneEpsilon = m_epsilonFactor * SCENE_EPSILON_SCALE;
+      if (sceneEpsilon != m_launchParameters.sceneEpsilon)
+      {
+        m_launchParameters.sceneEpsilon = sceneEpsilon;
+        std::cout << "m_launchParameters.sceneEpsilon = " << m_launchParameters.sceneEpsilon << std::endl;
+      }
       m_launchParameters.iteration = 0u; // Restart accumulation.
     }
     // Override all materials to behave as unlit.
@@ -1771,6 +1943,25 @@ void Application::guiWindow()
       }
       m_trackball.setSpeedRatio(m_mouseSpeedRatio);
     }
+  }
+
+  if (ImGui::CollapsingHeader("Viewport", ImGuiTreeNodeFlags_DefaultOpen))
+  {
+    ImGui::Checkbox("Triangle edges", &m_showTriangleEdges);
+    if (ImGui::IsItemHovered())
+    {
+      ImGui::SetTooltip("Visible triangle edges for all meshes. Transparency is ignored for edges.\nSaved PNG and HDR images do not include the overlay.");
+    }
+    ImGui::BeginDisabled(!m_showTriangleEdges);
+    ImGui::ColorEdit3("Edge color", m_triangleEdgeColor);
+    if (ImGui::DragFloat("Line width (px)", &m_triangleEdgeWidth, 0.1f, 0.5f, 8.0f,
+                         "%.1f", ImGuiSliderFlags_AlwaysClamp))
+    {
+      // GUI runs after render(): keep the last valid mask visible while dragging,
+      // then rebuild it at the new width next frame without resetting beauty.
+      m_launchParameters.triangleEdgeIteration = 0u;
+    }
+    ImGui::EndDisabled();
   }
 
   if (ImGui::CollapsingHeader("Tonemapper"))
@@ -2387,7 +2578,44 @@ void Application::guiWindow()
       // Only show the volume absorption parameters when the volume extension is enabled.
       if (cur.flags & FLAG_KHR_MATERIALS_VOLUME)
       {
-        changed |= ImGui::SliderFloat("attenuationDistance", &cur.attenuationDistance, 0.001f, 2.0f * m_sceneExtent.getMaxDimension()); // Must not be 0.0f!
+        // The shader uses RT_DEFAULT_MAX (or imported +Inf) for no attenuation.
+        // Expose that meaning instead of printing the large float sentinel.
+        bool infiniteAttenuation = cur.attenuationDistance >= RT_DEFAULT_MAX;
+        if (ImGui::Checkbox("Infinite attenuation distance", &infiniteAttenuation))
+        {
+          if (infiniteAttenuation)
+          {
+            cur.attenuationDistance = RT_DEFAULT_MAX;
+          }
+          else
+          {
+            cur.attenuationDistance = (org.attenuationDistance > 0.0f && org.attenuationDistance < RT_DEFAULT_MAX)
+              ? org.attenuationDistance : std::max(m_sceneExtent.getMaxDimension(), 0.001f);
+          }
+          changed = true;
+        }
+        if (ImGui::IsItemHovered())
+        {
+          ImGui::SetTooltip("Infinite distance disables volume attenuation. Uncheck to enter a finite distance.");
+        }
+        if (!infiniteAttenuation)
+        {
+          // General notation preserves small authored distances such as the
+          // head's 0.00067114; the old slider's 0.001 minimum excluded them.
+          float distance = cur.attenuationDistance;
+          if (ImGui::InputFloat("attenuationDistance", &distance, 0.0f, 0.0f, "%.8g", ImGuiInputTextFlags_EnterReturnsTrue))
+          {
+            if (distance > 0.0f && distance < RT_DEFAULT_MAX)
+            {
+              cur.attenuationDistance = distance;
+              changed = true;
+            }
+          }
+          if (ImGui::IsItemHovered())
+          {
+            ImGui::SetTooltip("Enter a positive finite distance in world units and press Enter. Scientific notation is accepted.");
+          }
+        }
         if (ImGui::ColorEdit3("attenuationColor", reinterpret_cast<float*>(&cur.attenuationColor)))
         {
           // Make sure the logf() for the volume absorption coefficient is never used on zero color components.
@@ -2397,6 +2625,24 @@ void Application::guiWindow()
         
         // HACK The renderer only evaluates thicknessFactor == 0.0f as thinwalled. It's not using it for the absorption calculation!
         changed |= ImGui::SliderFloat("thickness", &cur.thicknessFactor, 0.0f, 1.0f);
+      }
+
+      ImGui::Separator();
+      changed |= ImGui::SliderFloat("scatter strength", &cur.scatterStrengthFactor, 0.0f, 1.0f);
+      changed |= ImGui::SliderFloat("scatter anisotropy", &cur.scatterAnisotropy, -0.999f, 0.999f);
+      changed |= ImGui::ColorEdit3("multiscatter color", reinterpret_cast<float*>(&cur.multiscatterColorFactor));
+      for (auto entry : { std::make_pair("scatterStrengthTexture", std::make_pair(&cur.scatterStrengthTexture, &org.scatterStrengthTexture)),
+                          std::make_pair("multiscatterColorTexture", std::make_pair(&cur.multiscatterColorTexture, &org.multiscatterColorTexture)) })
+      {
+        if (entry.second.second->object)
+        {
+          bool enabled = entry.second.first->object != 0;
+          if (ImGui::Checkbox(entry.first, &enabled))
+          {
+            entry.second.first->object = enabled ? entry.second.second->object : 0;
+            changed = true;
+          }
+        }
       }
 
       ImGui::Separator();
@@ -2853,32 +3099,7 @@ void Application::loadGLTF(const std::filesystem::path& path)
     | fastgltf::Options::DecomposeNodeMatrices
     | fastgltf::Options::LoadExternalImages;
 
-  fastgltf::GltfFileStream data(path);
-
-  const auto type = fastgltf::determineGltfFileType(data);
-
-  fastgltf::Expected<fastgltf::Asset> asset(fastgltf::Error::None);
-
-  std::filesystem::path pathParent = path.parent_path();
-
-  if (pathParent.empty())
-  {
-    pathParent = std::filesystem::path("./");
-  }
-
-  if (type == fastgltf::GltfType::glTF)
-  {
-    asset = parser.loadGltf(data, pathParent, gltfOptions);
-  }
-  else if (type == fastgltf::GltfType::GLB)
-  {
-    asset = parser.loadGltfBinary(data, pathParent, gltfOptions);
-  }
-  else // if (type == Invalid)
-  {
-    std::cerr << "ERROR: determineGltfFileType returned Invalid\n";
-    throw std::runtime_error("loadGLTF() Invalid file type");
-  }
+  auto asset = loadGltfWithScatter(parser, path, gltfOptions, m_scatterMaterials);
 
   if (asset.error() != fastgltf::Error::None)
   {
@@ -3199,6 +3420,15 @@ void Application::initTextures()
   // TextureLinearInterpolationTest.gltf will only pass with sRGB done inside the texture object itself.
   std::vector<int> sRGB(m_asset.textures.size(), 0); 
 
+  // Multi-scatter color is sRGB too; alpha strength remains linear in that sampler.
+  for (const auto& scatter : m_scatterMaterials)
+  {
+    if (scatter && scatter->colorTexture)
+    {
+      sRGB[scatter->colorTexture->textureIndex] = 1;
+    }
+  }
+
   // Run over all materials inside the asset and set the sRGB flag for all textures
   // which are used as baseColorTexture, specularColorTexture, sheenColor, or emissiveTexture.
   for (const fastgltf::Material& material : m_asset.materials)
@@ -3288,6 +3518,23 @@ void Application::initMaterials()
     const fastgltf::Material& material = m_asset.materials[index];
 
     MaterialData mtl;
+
+    if (index < m_scatterMaterials.size() && m_scatterMaterials[index])
+    {
+      const auto& scatter = *m_scatterMaterials[index];
+      mtl.flags |= FLAG_KHR_MATERIALS_SCATTER;
+      mtl.scatterStrengthFactor = scatter.strength;
+      mtl.scatterAnisotropy = scatter.anisotropy;
+      mtl.multiscatterColorFactor = make_float3(scatter.color[0], scatter.color[1], scatter.color[2]);
+      if (scatter.strengthTexture)
+      {
+        detail::parseTextureInfo(m_samplers, *scatter.strengthTexture, mtl.scatterStrengthTexture);
+      }
+      if (scatter.colorTexture)
+      {
+        detail::parseTextureInfo(m_samplers, *scatter.colorTexture, mtl.multiscatterColorTexture);
+      }
+    }
 
     mtl.index = static_cast<int>(index); // To be able to identify the material during picking.
 
@@ -4197,7 +4444,7 @@ void Application::updateScene(const bool rebuild)
     m_instances.clear();
     // Approximate the scene instance count with the glTF node count.
     // Nodes without supported geometry add none; a node with both triangles
-    // and points adds two. KHR_mesh_gpu_instancing is not supported here. FIXME PERF
+    // and points adds two. KHR_mesh_gpu_instancing is not supported here.
     m_instances.reserve(m_asset.nodes.size()); 
 
     m_growMorphWeights.clear();
@@ -4815,6 +5062,7 @@ void Application::addSampler(
 
 void Application::cleanup()
 {
+  releaseTriangleEdgeBuffers();
   // Host and device asset cleanup.
   m_cameras.clear();
   m_lights.clear();
@@ -4894,6 +5142,20 @@ void Application::cleanup()
     CUDA_CHECK( cudaFree(reinterpret_cast<void*>(m_sbt.hitgroupRecordBase)) );
     m_sbt.hitgroupRecordBase = 0;
   }
+
+  if (m_triangleEdgeSbt.raygenRecord)
+  {
+    CUDA_CHECK( cudaFree(reinterpret_cast<void*>(m_triangleEdgeSbt.raygenRecord)) );
+  }
+  if (m_triangleEdgeSbt.missRecordBase)
+  {
+    CUDA_CHECK( cudaFree(reinterpret_cast<void*>(m_triangleEdgeSbt.missRecordBase)) );
+  }
+  if (m_triangleEdgeSbt.hitgroupRecordBase)
+  {
+    CUDA_CHECK( cudaFree(reinterpret_cast<void*>(m_triangleEdgeSbt.hitgroupRecordBase)) );
+  }
+  m_triangleEdgeSbt = {};
 
   if (m_launchParameters.bufferAccum != 0 &&
       m_interop != INTEROP_PBO) // For INTEROP_PBO: bufferAccum contains the last PBO mapping, do not call cudaFree() on that.
@@ -5364,6 +5626,7 @@ void Application::initPipeline()
   m_moduleFilenames[MODULE_ID_MISS]           = path + std::string("miss") + extension;
   m_moduleFilenames[MODULE_ID_HIT]            = path + std::string("hit") + extension;
   m_moduleFilenames[MODULE_ID_LIGHT_SAMPLE]   = path + std::string("light_sample") + extension; // Direct callable programs.
+  m_moduleFilenames[MODULE_ID_TRIANGLE_EDGES] = path + std::string("triangle_edges") + extension;
 
   // Create all modules.
 
@@ -5493,6 +5756,33 @@ void Application::initPipeline()
   
   // TODO the same for curves
 
+  pgd = &programGroupDescriptions[PGID_TRIANGLE_EDGES_RAYGEN];
+  pgd->kind = OPTIX_PROGRAM_GROUP_KIND_RAYGEN;
+  pgd->raygen.module = m_modules[MODULE_ID_TRIANGLE_EDGES];
+  pgd->raygen.entryFunctionName = "__raygen__triangle_edges";
+
+  pgd = &programGroupDescriptions[PGID_TRIANGLE_EDGES_MISS];
+  pgd->kind = OPTIX_PROGRAM_GROUP_KIND_MISS;
+  pgd->miss.module = m_modules[MODULE_ID_TRIANGLE_EDGES];
+  pgd->miss.entryFunctionName = "__miss__triangle_edges";
+
+  pgd = &programGroupDescriptions[PGID_TRIANGLE_EDGES_TRIANGLES];
+  pgd->kind = OPTIX_PROGRAM_GROUP_KIND_HITGROUP;
+  pgd->hitgroup.moduleCH = m_modules[MODULE_ID_TRIANGLE_EDGES];
+  pgd->hitgroup.entryFunctionNameCH = "__closesthit__triangle_edges";
+
+  pgd = &programGroupDescriptions[PGID_TRIANGLE_EDGES_SPHERES_STATIC];
+  pgd->kind = OPTIX_PROGRAM_GROUP_KIND_HITGROUP;
+  pgd->hitgroup.moduleCH = m_modules[MODULE_ID_TRIANGLE_EDGES];
+  pgd->hitgroup.entryFunctionNameCH = "__closesthit__triangle_edges_occlusion";
+  pgd->hitgroup.moduleIS = m_moduleBuiltinISSphereStatic;
+
+  pgd = &programGroupDescriptions[PGID_TRIANGLE_EDGES_SPHERES_DYNAMIC];
+  pgd->kind = OPTIX_PROGRAM_GROUP_KIND_HITGROUP;
+  pgd->hitgroup.moduleCH = m_modules[MODULE_ID_TRIANGLE_EDGES];
+  pgd->hitgroup.entryFunctionNameCH = "__closesthit__triangle_edges_occlusion";
+  pgd->hitgroup.moduleIS = m_moduleBuiltinISSphereDynamic;
+
   // Light Sampler
   // Only one of the environment callables will ever be used, but both are required
   // for the proper direct callable index calculation for BXDFs using NUM_LIGHT_TYPES.
@@ -5582,6 +5872,8 @@ void Application::initPipeline()
 
 void Application::initSBT()
 {
+  std::vector<dev::HitGroupRecord> hitGroupRecords;
+
   {
     //
     // SBT RAYGEN
@@ -5618,8 +5910,6 @@ void Application::initSBT()
     //
     // SBT HITGROUPS {RadianceRay, ShadowRay} x {Triangles, Spheres}
     //
-
-    std::vector<dev::HitGroupRecord> hitGroupRecords;
 
     for (const dev::Instance& instance : m_instances)
     {
@@ -5776,6 +6066,8 @@ void Application::initSBT()
     m_sbt.callablesRecordStrideInBytes = static_cast<uint32_t>(call_record_size);
     m_sbt.callablesRecordCount         = numCallables;
   }
+
+  updateTriangleEdgeSBT(std::move(hitGroupRecords));
 }
 
 
@@ -5894,6 +6186,72 @@ void Application::updateSBT()
 
   m_sbt.hitgroupRecordStrideInBytes = static_cast<unsigned int>(sizeof(dev::HitGroupRecord));
   m_sbt.hitgroupRecordCount         = static_cast<unsigned int>(hitGroupRecords.size());
+
+  updateTriangleEdgeSBT(std::move(hitGroupRecords));
+}
+
+
+void Application::updateTriangleEdgeSBT(std::vector<dev::HitGroupRecord> records)
+{
+  if (m_triangleEdgeSbt.raygenRecord == 0)
+  {
+    dev::EmptyRecord record = {};
+    OPTIX_CHECK(m_api.optixSbtRecordPackHeader(m_programGroups[PGID_TRIANGLE_EDGES_RAYGEN], &record));
+    CUDA_CHECK(cudaMalloc(reinterpret_cast<void**>(&m_triangleEdgeSbt.raygenRecord), sizeof(record)));
+    CUDA_CHECK(cudaMemcpy(reinterpret_cast<void*>(m_triangleEdgeSbt.raygenRecord), &record, sizeof(record), cudaMemcpyHostToDevice));
+  }
+
+  if (m_triangleEdgeSbt.missRecordBase == 0)
+  {
+    dev::EmptyRecord record = {};
+    OPTIX_CHECK(m_api.optixSbtRecordPackHeader(m_programGroups[PGID_TRIANGLE_EDGES_MISS], &record));
+    CUDA_CHECK(cudaMalloc(reinterpret_cast<void**>(&m_triangleEdgeSbt.missRecordBase), sizeof(record)));
+    CUDA_CHECK(cudaMemcpy(reinterpret_cast<void*>(m_triangleEdgeSbt.missRecordBase), &record, sizeof(record), cudaMemcpyHostToDevice));
+    m_triangleEdgeSbt.missRecordStrideInBytes = static_cast<unsigned int>(sizeof(record));
+    m_triangleEdgeSbt.missRecordCount = 1;
+  }
+
+  if (m_triangleEdgeSbt.hitgroupRecordBase != 0)
+  {
+    CUDA_CHECK(cudaFree(reinterpret_cast<void*>(m_triangleEdgeSbt.hitgroupRecordBase)));
+    m_triangleEdgeSbt.hitgroupRecordBase = 0;
+  }
+  m_triangleEdgeSbt.hitgroupRecordCount = 0;
+
+  // Consume the host records after their beauty SBT upload, keeping the geometry
+  // payloads without a host-vector copy or a device-to-host round trip.
+  // The IAS offsets require the same two-record stride as the regular render SBT.
+  MY_ASSERT(records.size() == m_sbt.hitgroupRecordCount);
+  if (records.empty())
+  {
+    return;
+  }
+  size_t indexRecord = 0;
+  for (const dev::Instance& instance : m_instances)
+  {
+    const dev::DeviceMesh& deviceMesh = m_deviceMeshes[instance.indexDeviceMesh];
+    const ProgramGroupId sphereGroup = usesCompactedGAS(deviceMesh)
+      ? PGID_TRIANGLE_EDGES_SPHERES_STATIC : PGID_TRIANGLE_EDGES_SPHERES_DYNAMIC;
+
+    for (const dev::DevicePrimitive& devicePrim : deviceMesh.primitives)
+    {
+      const ProgramGroupId group = (devicePrim.getPrimitiveType() == dev::PrimitiveType::Triangles)
+        ? PGID_TRIANGLE_EDGES_TRIANGLES : sphereGroup;
+      MY_ASSERT(indexRecord + NUM_RAY_TYPES <= records.size());
+      for (unsigned int ray = 0; ray < NUM_RAY_TYPES; ++ray)
+      {
+        OPTIX_CHECK(m_api.optixSbtRecordPackHeader(m_programGroups[group], &records[indexRecord++]));
+      }
+    }
+  }
+  MY_ASSERT(indexRecord == records.size());
+
+  CUDA_CHECK(cudaMalloc(reinterpret_cast<void**>(&m_triangleEdgeSbt.hitgroupRecordBase),
+                        records.size() * sizeof(dev::HitGroupRecord)));
+  CUDA_CHECK(cudaMemcpy(reinterpret_cast<void*>(m_triangleEdgeSbt.hitgroupRecordBase), records.data(),
+                        records.size() * sizeof(dev::HitGroupRecord), cudaMemcpyHostToDevice));
+  m_triangleEdgeSbt.hitgroupRecordStrideInBytes = static_cast<unsigned int>(sizeof(dev::HitGroupRecord));
+  m_triangleEdgeSbt.hitgroupRecordCount = static_cast<unsigned int>(records.size());
 }
 
 
@@ -6223,7 +6581,9 @@ void Application::initLaunchParameters()
   m_launchParameters.picking          = make_float2(-1.0f); // No picking ray.
   m_launchParameters.pathLengths      = make_int2(2, 6);
   m_launchParameters.iteration        = 0u;              // Sub-frame number for the progressive accumulation of results.
+  m_launchParameters.triangleEdgeIteration = 0u;
   m_launchParameters.sceneEpsilon     = m_epsilonFactor * SCENE_EPSILON_SCALE;
+  std::cout << "m_launchParameters.sceneEpsilon = " << m_launchParameters.sceneEpsilon << std::endl;
   m_launchParameters.directLighting   = (m_useDirectLighting)   ? 1 : 0;
   m_launchParameters.ambientOcclusion = (m_useAmbientOcclusion) ? 1 : 0;
   m_launchParameters.showEnvironment  = (m_showEnvironment)     ? 1 : 0;
@@ -6239,6 +6599,7 @@ void Application::initLaunchParameters()
 
 void Application::updateLaunchParameters()
 {
+  invalidateTriangleEdges();
   // This is called after acceleration structures have been rebuilt.
   m_launchParameters.handle    = m_ias; // Update the top-level IAS handle.
 
@@ -6346,6 +6707,7 @@ void Application::updateCamera()
   m_launchParameters.cameraV = make_float3(V.x, V.y, V.z);
   m_launchParameters.cameraW = make_float3(W.x, W.y, W.z);
 
+  invalidateTriangleEdges();
   m_launchParameters.iteration = 0; // Restart accumulation.
 
   camera.setIsDirty(false);

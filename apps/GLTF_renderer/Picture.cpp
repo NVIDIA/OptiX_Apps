@@ -817,6 +817,49 @@ struct HDRLight
   float cosRange; // Pre-calculated denominator for the falloff.
 };
 
+// Generate the default synthetic studio HDR environment as a floating-point
+// latitude-longitude map. Application::createSphericalEnvironmentLight() calls
+// this with 1024 x 512 texels when no external environment map loads. This is
+// the default textured environment (-m 2). An external HDR map can be supplied
+// with -e or by dropping an .hdr file into the renderer window.
+//
+// Five neutral-white components are added together (directions point toward
+// the light and are normalized below; angles are cone half-angles in degrees):
+//
+//   Component  Direction          RGB emission  Inner / outer angle
+//   Top        ( 0,  1,    0)       1.0          0.0 / 90.0
+//   Bottom     ( 0, -1,    0)       0.1         89.0 / 90.0
+//   Main       (-1,  0.75, 1)      30.0         12.5 / 15.0
+//   Fill       ( 1,  0.5,  1)      10.0         17.5 / 20.0
+//   Back       ( 1,  1,   -1)       5.0         15.0 / 17.5
+//
+// Each component is constant inside its inner cone and falls linearly in the
+// cosine of the angle to zero at its outer cone. The upper hemisphere thus
+// fades from zenith to horizon; the lower hemisphere is nearly constant.
+// The main, fill, and back regions act as distant area lights, producing soft
+// shadows and distinct reflection highlights. These regions are baked into
+// the map here, rather than evaluated as separate lights during tracing.
+//
+// The map represents illumination at infinity: there is no parallax or
+// distance attenuation. Its seam lies on -Z, its center on +Z, and v runs from
+// the south pole to the north pole. __miss__env_sphere rotates an escaping ray
+// into environment space, looks up the map, and accumulates its radiance times
+// path throughput, environment color/intensity, and applicable material
+// occlusion. The GUI can rotate or tint the environment, adjust its intensity,
+// or hide it from primary rays while retaining illumination and reflections.
+// The other miss modes are -m 0 (black/no environment) and -m 1 (constant white,
+// adjustable in the GUI).
+//
+// For direct lighting, Texture::calculateSphericalCDF() builds CPU-side row
+// and marginal CDFs from a 3 x 3 Gaussian-filtered RGB average weighted by
+// sin(theta), accounting for spherical area. The GPU environment sampler
+// uses two binary searches to favor bright regions, then visibility is tested
+// with a shadow ray. Balance-heuristic multiple importance sampling combines
+// this with BSDF-sampled paths, improving convergence for small bright lights.
+// The sampler and miss shader approximate the light PDF using the unblurred
+// texture intensity, although the CDFs use filtered values; this mismatch can
+// introduce bias. The sampler notes an alias-table lookup as a potential
+// replacement for the binary searches to reduce memory traffic.
 void Picture::generateEnvironmentSynthetic(unsigned int width, unsigned int height)
 {
   clearImages();

@@ -41,16 +41,19 @@
 // Pass down material.flags through to the BSDFs.
 #define FLAG_THINWALLED 0x0000002
 
-// Set if the material stack is not empty.
+// The radiance ray ends at a finite sampled collision distance.
 #define FLAG_VOLUME_SCATTERING      0x00000010
-#define FLAG_VOLUME_SCATTERING_MISS 0x00000020
+// A free-flight proposal was drawn; surface survival needs its likelihood weight.
+#define FLAG_VOLUME_SAMPLE          0x00000040
+// Phase continuation cannot reach another vertex within the global path limit.
+#define FLAG_LAST_PATH_SEGMENT      0x00000080
 
 // Small 4 entries deep material stack. Entry 0 is vacuum.
 #define MATERIAL_STACK_LAST  3
 #define MATERIAL_STACK_SIZE  4
 
 
-// The type of events created by BSDF importance sampling.
+// The type of events created by BSDF or phase-function sampling.
 enum Bsdf_event_type {
   BSDF_EVENT_ABSORB       = 0,
 
@@ -59,6 +62,8 @@ enum Bsdf_event_type {
   BSDF_EVENT_SPECULAR     = 1 << 2,
   BSDF_EVENT_REFLECTION   = 1 << 3,
   BSDF_EVENT_TRANSMISSION = 1 << 4,
+
+  BSDF_EVENT_VOLUME       = 1 << 5,
 
   BSDF_EVENT_DIFFUSE_REFLECTION    = BSDF_EVENT_DIFFUSE  | BSDF_EVENT_REFLECTION,
   BSDF_EVENT_DIFFUSE_TRANSMISSION  = BSDF_EVENT_DIFFUSE  | BSDF_EVENT_TRANSMISSION,
@@ -97,7 +102,7 @@ struct PerRayData
   float3 wi;          // Incoming direction, to light, in world space.
 
   float3 radiance;    // Radiance along the current path segment.
-  float  pdf;         // The last BSDF sample's pdf, tracked for multiple importance sampling.
+  float  pdf;         // Last BSDF or phase direction PDF, tracked for emitter MIS.
   
   float3 throughput;  // The current path troughput. Starts white and gets modulated with bsdf_over_pdf with each sample.
   
@@ -107,7 +112,7 @@ struct PerRayData
   int    walk;        // Number of random walk steps done through scattering volume.
   float3 pdfVolume;   // Volume extinction sample pdf. Used to adjust the throughput along the random walk.
 
-  Bsdf_event_type eventType; // The type of events created by BSDF importance sampling.
+  Bsdf_event_type eventType; // Last BSDF or phase event; zero terminates the path.
 
   unsigned int seed;  // Random number generator input.
 };

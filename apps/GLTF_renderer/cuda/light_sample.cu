@@ -116,6 +116,11 @@ extern "C" __device__ LightSample __direct_callable__light_env_sphere(const Ligh
   
   // For simplicity we pretend that we perfectly importance-sampled the actual texture-filtered environment map
   // and not the Gaussian-smoothed one used to actually generate the CDFs and uniform sampling in the texel.
+  // This PDF differs from the actual CDF sampling density and can introduce bias
+  // in both the radiance/PDF estimator and MIS weights, especially near sharp
+  // intensity transitions. An exact PDF must use the selected CDF interval
+  // probabilities and the latitude-longitude to solid-angle Jacobian; the miss
+  // shader must evaluate that same density for BSDF-sampled directions.
   // (Note that this does not contain the light.emission which just modulates the texture.)
   lightSample.pdf = intensity(emission) * light.invIntegral;
 

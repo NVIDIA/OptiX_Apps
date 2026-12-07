@@ -205,6 +205,10 @@ find_package(OpenGL REQUIRED)
 find_package(GLFW REQUIRED)
 find_package(GLEW REQUIRED)
 find_package(FastGLTF REQUIRED)
+find_path(OTK_SIA_INCLUDE_DIR OptiXToolkit/ShaderUtil/SelfIntersectionAvoidance/OptixSelfIntersectionAvoidanceImpl.h
+  HINTS "${LOCAL_3RDPARTY}/optix-toolkit/ShaderUtil/include" "${LOCAL_3RDPARTY}/optix-toolkit/include" REQUIRED)
+find_path(SIMDJSON_INCLUDE_DIR simdjson.h
+  HINTS "${FASTGLTF_PATH}/include" "${FASTGLTF_PATH}/deps/simdjson" REQUIRED)
 find_package(STB REQUIRED)
 find_package(GLM REQUIRED)
 find_package(DevIL_1_8_0 REQUIRED)
@@ -276,6 +280,7 @@ set(IMGUI
 # GLTF Renderer: headers
 
 set(HEADERS_HOST
+  ${CMAKE_CURRENT_SOURCE_DIR}/GltfScatter.h
   Animation.h
   Application.h
   Arena.h
@@ -304,6 +309,7 @@ set(HEADERS_HOST
 # GLTF Renderer: source
 
 set(SOURCES_HOST
+  ${CMAKE_CURRENT_SOURCE_DIR}/GltfScatter.cpp
   Animation.cpp
   Application.cpp
   Arena.cpp
@@ -336,7 +342,12 @@ set(SOURCES_CUDA
 # GLTF Renderer: OptiX specific headers
 
 set(HEADERS_OPTIX
+  ${CMAKE_CURRENT_SOURCE_DIR}/cuda/scatter_surface.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/cuda/volume_transport.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/cuda/scatter.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/cuda/triangle_edge_math.h
   ${CMAKE_CURRENT_SOURCE_DIR}/cuda/bxdf_common.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/cuda/camera_ray.h
   ${CMAKE_CURRENT_SOURCE_DIR}/cuda/config.h
   ${CMAKE_CURRENT_SOURCE_DIR}/cuda/geometry_data.h
   ${CMAKE_CURRENT_SOURCE_DIR}/cuda/hit_group_data.h
@@ -359,6 +370,7 @@ set(SOURCES_OPTIX
   ${CMAKE_CURRENT_SOURCE_DIR}/cuda/miss.cu
   ${CMAKE_CURRENT_SOURCE_DIR}/cuda/raygen.cu
   ${CMAKE_CURRENT_SOURCE_DIR}/cuda/light_sample.cu
+  ${CMAKE_CURRENT_SOURCE_DIR}/cuda/triangle_edges.cu
 )
 
 source_group("imgui" FILES ${IMGUI})
@@ -417,6 +429,7 @@ target_compile_options(${OPTIX_LIB} PRIVATE
 )
 
 target_include_directories(${OPTIX_LIB} PRIVATE
+  "${OTK_SIA_INCLUDE_DIR}"
   "${CMAKE_CURRENT_SOURCE_DIR}"
   "${OPTIX_INCLUDE_DIR}"
 )
@@ -456,6 +469,7 @@ target_compile_options(${PROJECT_NAME} PRIVATE
 endif()
 
 target_include_directories(${PROJECT_NAME} PRIVATE
+    ${SIMDJSON_INCLUDE_DIR}
   ${CMAKE_CURRENT_SOURCE_DIR}
   ${OPTIX_INCLUDE_DIR}
   ${CUDAToolkit_INCLUDE_DIRS}
@@ -490,17 +504,29 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
   # ${PLATFORM_LIBRARIES}
 )
 
-# Making sure the OptiX object library is always compiled before the main project.
-add_dependencies(${PROJECT_NAME} ${OPTIX_LIB})
+# Stage the matching device modules whenever the application target is built.
+# This target always runs, including shader-only builds that do not relink the
+# executable; copy_if_different avoids rewriting modules that have not changed.
+# TARGET_FILE_DIR selects the active configuration without creating a reverse
+# executable dependency (CMP0112 is NEW with our minimum CMake version).
+set(OPTIX_STAGE "${PROJECT_NAME}_stage_optix")
+add_custom_target(${OPTIX_STAGE}
+  COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${PROJECT_NAME}>/${PROJECT_NAME}_core"
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different
+    $<TARGET_OBJECTS:${OPTIX_LIB}>
+    "$<TARGET_FILE_DIR:${PROJECT_NAME}>/${PROJECT_NAME}_core"
+  COMMENT "Staging OptiX modules for ${PROJECT_NAME}"
+  COMMAND_EXPAND_LISTS
+  VERBATIM
+)
+add_dependencies(${OPTIX_STAGE} ${OPTIX_LIB})
+add_dependencies(${PROJECT_NAME} ${OPTIX_STAGE})
 
 set_property(TARGET ${PROJECT_NAME} PROPERTY FOLDER "application")
 set_property(TARGET ${OPTIX_LIB}    PROPERTY FOLDER "application")
+set_property(TARGET ${OPTIX_STAGE}  PROPERTY FOLDER "application")
 
-# This will copy the OptiX modules to the destination folder when building the INSTALL target.
-# If the INSTALL target is enabled inside the MSVS Build -> Configuration Manager
-# (which must be re-enabled every time this CMakeLists.txt is changed)
-# this will copy only the changed OptiX module files into the desired folder next to the executable.
-
+# Preserve module installation for consumers of the INSTALL target.
 install(FILES $<TARGET_OBJECTS:${OPTIX_LIB}> DESTINATION "$<TARGET_FILE_DIR:${PROJECT_NAME}>/${PROJECT_NAME}_core")
 
 # Print CUDA info
@@ -516,4 +542,24 @@ message(STATUS "CMAKE_CUDA_RUNTIME_LIBRARY ${CMAKE_CUDA_RUNTIME_LIBRARY}")
 message(STATUS "CMAKE_CUDA_SEPARABLE_COMPILATION ${CMAKE_CUDA_SEPARABLE_COMPILATION}")
 message(STATUS "CMAKE_CUDA_STANDARD ${CMAKE_CUDA_STANDARD}")
 message(STATUS "CMAKE_CUDA_STANDARD_REQUIRED ${CMAKE_CUDA_STANDARD_REQUIRED}")
+
+option(GLTF_BUILD_SCATTER_TESTS "Build draft scattering loader and transport math tests" OFF)
+if(GLTF_BUILD_SCATTER_TESTS)
+  enable_testing()
+  add_executable(gltf_scatter_tests tests/scatter_tests.cpp GltfScatter.cpp)
+  target_include_directories(gltf_scatter_tests PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR} ${FASTGLTF_INCLUDE_DIR} ${SIMDJSON_INCLUDE_DIR} ${CUDAToolkit_INCLUDE_DIRS})
+  target_link_libraries(gltf_scatter_tests PRIVATE ${FASTGLTF_LIBRARY})
+  target_compile_features(gltf_scatter_tests PRIVATE cxx_std_17)
+  target_compile_definitions(gltf_scatter_tests PRIVATE NOMINMAX)
+  add_test(NAME gltf_scatter COMMAND gltf_scatter_tests "${CMAKE_CURRENT_BINARY_DIR}/scatter-test-data")
+  add_executable(gltf_scatter_precision_tests tests/scatter_precision_tests.cu)
+  target_include_directories(gltf_scatter_precision_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  target_link_libraries(gltf_scatter_precision_tests PRIVATE CUDA::cudart)
+  set_target_properties(gltf_scatter_precision_tests PROPERTIES
+    CUDA_ARCHITECTURES "${LIB_CUDA_ARCHITECTURE}" CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED YES)
+  target_compile_options(gltf_scatter_precision_tests PRIVATE
+    $<$<COMPILE_LANGUAGE:CUDA>:--use_fast_math;--allow-unsupported-compiler>)
+  add_test(NAME gltf_scatter_precision_gpu COMMAND gltf_scatter_precision_tests)
+endif()
 message(STATUS "CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES ${CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES}")

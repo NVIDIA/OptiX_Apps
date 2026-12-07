@@ -34,6 +34,7 @@
 #include "per_ray_data.h"
 #include "shader_common.h"
 #include "random_number_generators.h"
+#include "volume_scattering.h"
 
 
 extern "C" __constant__ SystemData sysData;
@@ -73,41 +74,6 @@ __forceinline__ __device__ float sampleDensity(const float3& albedo,
 }
 
 
-// Determine Henyey-Greenstein phase function cos(theta) of scattering direction
-__forceinline__ __device__ float sampleHenyeyGreensteinCos(const float xi, const float g)
-{
-  // PBRT v3: Chapter 15.2.3
-  if (fabsf(g) < 1e-3f) // Isotropic.
-  {
-    return 1.0f - 2.0f * xi;
-  }
-
-  const float s = (1.0f - g * g) / (1.0f - g + 2.0f * g * xi);
-  return (1.0f + g * g - s * s) / (2.0f * g);
-}
-
-
-// Determine scatter reflection direction with Henyey-Greenstein phase function.
-__forceinline__ __device__ void sampleVolumeScattering(const float2 xi, const float g, float3& dir)
-{
-  const float cost = sampleHenyeyGreensteinCos(xi.x, g);
-  
-  float sint = 1.0f - cost * cost;
-  sint = (0.0f < sint) ? sqrtf(sint) : 0.0f;
- 
-  const float phi = 2.0f * M_PIf * xi.y;
-
-  // This vector is oriented in its own local coordinate system:
-  const float3 d = make_float3(cosf(phi) * sint, sinf(phi) * sint, cost); 
-
-  // Align the vector with the incoming direction.
-  const TBN tbn(dir); // Just some ortho-normal basis along dir as z-axis.
-  
-  dir = tbn.transformToWorld(d);
-}
-
-
-
 __forceinline__ __device__ float3 integrator(PerRayData& prd)
 {
   // The integrator starts with black radiance and full path throughput.
@@ -116,6 +82,7 @@ __forceinline__ __device__ float3 integrator(PerRayData& prd)
   prd.throughput = make_float3(1.0f);
   prd.sigma_t    = make_float3(0.0f); // Extinction coefficient: sigma_a + sigma_s.
   prd.walk       = 0;                 // Number of random walk steps taken through volume scattering. 
+  prd.flags      = 0;                 // The primary ray has no preceding surface.
   prd.eventType  = BSDF_EVENT_ABSORB; // Initialize for exit. (Otherwise miss programs do not work.)
   
   // Nested material handling. 
@@ -139,7 +106,7 @@ __forceinline__ __device__ float3 integrator(PerRayData& prd)
 
     prd.wo       = -prd.wi;        // Direction to observer.
     prd.distance = RT_DEFAULT_MAX; // Shoot the next ray with maximum length.
-    prd.flags    = 0;
+    prd.flags    = (depth + 1 >= sysData.pathLengths.y) ? FLAG_LAST_PATH_SEGMENT : 0;
 
     // Special cases for volume scattering!
     if (0 < prd.idxStack) // Inside a volume?
@@ -150,9 +117,6 @@ __forceinline__ __device__ float3 integrator(PerRayData& prd)
 
       if (isNotNull(sigma_s)) // We're inside a volume and it has volume scattering?
       {
-        // Indicate that we're inside a random walk. This changes the behavior of the radiance ray miss programs.
-        prd.flags |= FLAG_VOLUME_SCATTERING;
-
         // Random walk through scattering volume, sampling the distance.
         // Note that the entry and exit of the volume is done according to the BSDF sampling.
         // Means glass with volume scattering will still do the proper refractions.
@@ -164,18 +128,29 @@ __forceinline__ __device__ float3 integrator(PerRayData& prd)
           const float3 albedo = safe_div(sigma_s, prd.sigma_t);
           const float2 xi     = rng2(prd.seed);
           
-          const float s = sampleDensity(albedo, prd.throughput, prd.sigma_t, xi.x, prd.pdfVolume);
+          const float s = sampleDensity(albedo, prd.throughput, prd.sigma_t, xi.x, prd.pdfVolume); //could be 0
 
-          // Prevent logf(0.0f) by sampling the inverse range (0.0f, 1.0f].
-          prd.distance = -logf(1.0f - xi.y) / s;
+          prd.flags |= FLAG_VOLUME_SAMPLE;
+          #if 1
+            // safer
+            prd.distance = (s > 0.0f) ? fminf(-log1pf(-xi.y) / s, RT_DEFAULT_MAX) : RT_DEFAULT_MAX;
+          #else
+            prd.distance = -logf(1.0f - xi.y) / s;
+          #endif
+
+          if (prd.distance < RT_DEFAULT_MAX)
+          {
+            prd.flags |= FLAG_VOLUME_SCATTERING;
+          }
         }
       }
     }
 
-    // Note that the primary rays and volume scattering miss cases do not offset the ray t_min by sysData.sceneEpsilon.
-    optixTrace(sysData.topObject,
+    // Zero/short free flights invoke MS through a null traversable i.e. invoke MS which then calls stepVolume().
+    const OptixTraversableHandle target = (prd.distance > epsilon) ? sysData.topObject : 0;
+    optixTrace(target,
                prd.pos, prd.wi, // origin, direction
-               epsilon, prd.distance, 0.0f, // tmin, tmax, time
+               fminf(epsilon, prd.distance), prd.distance, 0.0f, // tmin, tmax, time
                OptixVisibilityMask(0xFF),
                OPTIX_RAY_FLAG_DISABLE_ANYHIT, // Not supporting cutout opacity. The SBT contains no anyhit program.
                0, 0, TYPE_RAY_RADIANCE,       // Mind that there are no hit group records for the shadow ray! SBT offset is only defined by the instance.sbtOffset.
@@ -185,12 +160,13 @@ __forceinline__ __device__ float3 integrator(PerRayData& prd)
     if ((prd.eventType == BSDF_EVENT_ABSORB) || isNull(prd.throughput))
     {
       break;
-    } 
+    }
 
     // Unbiased Russian Roulette path termination.
     if (sysData.pathLengths.x <= depth) // Start termination after a minimum number of bounces.
     {
-      const float probability = fmaxf(prd.throughput);
+      // RGB free-flight weights can exceed one; roulette must use a probability.
+      const float probability = fminf(1.0f, fmaxf(prd.throughput));
 
       if (probability < rng(prd.seed)) // Paths with lower probability to continue are terminated earlier.
       {
@@ -198,13 +174,6 @@ __forceinline__ __device__ float3 integrator(PerRayData& prd)
       }
 
       prd.throughput /= probability; // Path isn't terminated. Adjust the throughput so that the average is right again.
-    }
-
-    // We're inside a volume and the scatter ray missed.
-    if (prd.flags & FLAG_VOLUME_SCATTERING_MISS) // This implies FLAG_VOLUME_SCATTERING.
-    {
-      // Random walk through scattering volume, sampling the direction according to the phase function.
-      sampleVolumeScattering(rng2(prd.seed), prd.stack[prd.idxStack].scattering_bias.w, prd.wi);
     }
 
     ++depth; // Next path segment.

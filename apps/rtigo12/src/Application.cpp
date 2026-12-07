@@ -32,6 +32,7 @@
 #include "inc/Raytracer.h"
 
 #include <algorithm>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -211,6 +212,25 @@ Application::Application(GLFWwindow* window, const Options& options)
 #endif
 
   updateFonts();
+
+  // ImGuiIO& io = ImGui::GetIO();
+
+  //io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard; // Use Tab and arrow keys to navigate through widgets.
+  //io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
+  //io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
+
+//#ifdef _WIN32
+//    // HACK Only enable Multi-Viewport under Windows because of
+//    // https://github.com/ocornut/imgui/wiki/Multi-Viewports#issues
+//    // "The feature tends to be broken on Linux/X11 with many window managers.
+//    //  The feature doesn't work in Wayland."
+//    io.ConfigFlags |= ImGuiConfigFlags_ViewportsEnable; // Enable Multi-Viewport/Platform Windows"
+//#endif
+
+  //io.ConfigWindowsResizeFromEdges = true; // More consistent window resize behavior, esp. when using multi-viewports.
+  //io.ConfigWindowsMoveFromTitleBarOnly = true; // Prevent moving the GUI window when inadvertently clicking on an empty space.
+
+
     // ===== SYSTEM DESCRIPTION
 
     m_width  = std::max(1, options.getWidth());
@@ -258,6 +278,7 @@ Application::Application(GLFWwindow* window, const Options& options)
     
     // Load the scene description file and generate the host side materials, lights, and scene hierarchy with geometry.
     const std::string filenameScene = options.getScene();
+    m_sceneFilename = std::filesystem::path(filenameScene).filename().u8string();
     if (!loadSceneDescription(filenameScene))
     {
       std::cerr << "ERROR: Application() failed to load scene description file " << filenameScene << '\n';
@@ -424,6 +445,7 @@ void Application::restartRendering()
   
   m_previousComplete = false;
   
+  updateWindowTitle(0.0);
   m_timer.restart();
 }
 
@@ -487,10 +509,15 @@ bool Application::render()
       m_presentAtSecond = ceil(seconds);
       m_presentNext     = true; // Present at least every second.
       
+      const double fps = (seconds > 0.0) ? double(iterationIndex) / seconds : 0.0;
+      // Keep the final render rate once sampling has completed.
+      if (!complete || flush || finish)
+      {
+        updateWindowTitle(fps);
+      }
+
       if (flush || finish) // Only print the performance when the samples per pixels are reached.
       {
-        const double fps = double(iterationIndex) / seconds;
-
         printFPS(iterationIndex, seconds, fps);
 
 #if 0   // Automated benchmark in interactive mode. Change m_isVisibleGUI default to false!
@@ -542,8 +569,9 @@ void Application::benchmark()
     m_raytracer->synchronize(); // Wait until any asynchronous operations have finished.
 
     const double seconds = m_timer.getTime();
-    const double fps = double(iterationIndex) / seconds;
+    const double fps = (seconds > 0.0) ? double(iterationIndex) / seconds : 0.0;
 
+    updateWindowTitle(fps);
     printFPS(iterationIndex, seconds, fps);
 
 #if 0 // Automated benchmark in batch mode.
@@ -557,6 +585,7 @@ void Application::benchmark()
 #endif
 
     screenshot(true);
+    screenshot(false); // Save linear radiance after timing for convergence comparisons.
   }
   catch (const std::exception& e)
   {
@@ -2925,6 +2954,14 @@ void Application::convertPath(char* path)
     }
   }
 #endif
+}
+
+void Application::updateWindowTitle(const double fps)
+{
+  std::ostringstream title;
+  title.precision(1);
+  title << "rtigo12 | " << m_sceneFilename << " | " << std::fixed << fps << " FPS";
+  glfwSetWindowTitle(m_window, title.str().c_str());
 }
 
 // Print to stdout

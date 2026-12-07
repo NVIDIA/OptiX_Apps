@@ -33,6 +33,7 @@
 
 // Always include this before any OptiX headers!
 #include <cuda_runtime.h>
+#include "GltfScatter.h"
 
 #include <optix.h>
 
@@ -106,6 +107,7 @@
 #include "SceneExtent.h"
 
 #include "Picture.h"
+#include "Record.h"
 #include "Texture.h"
 
 #include "cuda/config.h"
@@ -161,6 +163,7 @@ enum ModuleIdentifier
   MODULE_ID_MISS,
   MODULE_ID_HIT,
   MODULE_ID_LIGHT_SAMPLE,
+  MODULE_ID_TRIANGLE_EDGES,
 
   NUM_MODULE_IDENTIFIERS
   // built-in modules don't have and ID (spheres, curves)
@@ -189,6 +192,13 @@ enum ProgramGroupId
   PGID_HIT_SHADOW_SPHERES_STATIC,
   PGID_HIT_RADIANCE_SPHERES_DYNAMIC,
   PGID_HIT_SHADOW_SPHERES_DYNAMIC,
+
+  // Independent opaque visibility pass for the viewport edge overlay.
+  PGID_TRIANGLE_EDGES_RAYGEN,
+  PGID_TRIANGLE_EDGES_MISS,
+  PGID_TRIANGLE_EDGES_TRIANGLES,
+  PGID_TRIANGLE_EDGES_SPHERES_STATIC,
+  PGID_TRIANGLE_EDGES_SPHERES_DYNAMIC,
 
   // Direct Callables (light sampling)
   // Area lights: 
@@ -234,6 +244,8 @@ public:
   bool render(); // Returns true if a new texture image is available for display.
   void update();
   void display();
+  void setTriangleEdgesEnabled(bool enabled) { m_showTriangleEdges = enabled; }
+  const std::filesystem::path& getAssetPath() const { return m_pathAsset; }
 
   void drop(const int countPaths, const char* paths[]);
 
@@ -277,6 +289,9 @@ private:
 
   void updateCamera();
   void updateBuffers();
+  void invalidateTriangleEdges();
+  void releaseTriangleEdgeBuffers();
+  void updateTriangleEdges();
 
   void addImage(const int32_t width,
                 const int32_t height,
@@ -299,6 +314,7 @@ private:
   void initPipeline();
   void initSBT();
   void updateSBT();
+  void updateTriangleEdgeSBT(std::vector<dev::HitGroupRecord> records);
   void updateMaterial(const int index, const bool rebuild);
   void updateVariant();
   void updateSBTMaterialData();
@@ -393,6 +409,7 @@ private:
 
 
   fastgltf::Asset m_asset; // The glTF asset when the loading succeeded.
+  std::vector<std::optional<GltfScatter>> m_scatterMaterials;
   
   size_t m_indexScene = 0; // The current scene is defined by m_asset.scenes[m_indexScene].
 
@@ -406,6 +423,16 @@ private:
   // OpenGL variables:
   GLuint m_pbo = 0;
   GLuint m_hdrTexture = 0;
+
+  // The inspection overlay never writes to the HDR image used for exports.
+  GLuint m_triangleEdgeTexture = 0;
+  CUgraphicsResource m_triangleEdgeGraphicsResource = nullptr;
+  std::vector<float> m_triangleEdgeHost;
+  int2 m_triangleEdgeResolution = { 0, 0 };
+  bool m_triangleEdgesValid = false;
+  bool m_showTriangleEdges = false;
+  float m_triangleEdgeColor[3] = { 0.1f, 0.9f, 0.65f };
+  float m_triangleEdgeWidth = 1.0f; // Viewport pixels, independent of render resolution.
 
   float4* m_bufferHost = nullptr;
 
@@ -465,6 +492,8 @@ private:
   GLint m_locAttrPosition = -1;
   GLint m_locAttrTexCoord = -1;
   GLint m_locProjection   = -1;
+  GLint m_locTriangleEdgesEnabled = -1;
+  GLint m_locTriangleEdgeColor = -1;
     
   //std::vector<cudaDeviceProp> m_deviceProperties;
 
@@ -580,6 +609,7 @@ private:
   OptixPipeline m_pipeline = 0;
 
   OptixShaderBindingTable m_sbt = {};
+  OptixShaderBindingTable m_triangleEdgeSbt = {};
 
   LaunchParameters  m_launchParameters   = {};
   LaunchParameters* m_d_launchParameters = nullptr;

@@ -48,6 +48,7 @@ enum BsdfEventType
 
   BSDF_EVENT_REFLECTION   = 1 << 3,
   BSDF_EVENT_TRANSMISSION = 1 << 4,
+  BSDF_EVENT_VOLUME       = 1 << 5,
 
   BSDF_EVENT_DIFFUSE_REFLECTION    = BSDF_EVENT_DIFFUSE  | BSDF_EVENT_REFLECTION,
   BSDF_EVENT_DIFFUSE_TRANSMISSION  = BSDF_EVENT_DIFFUSE  | BSDF_EVENT_TRANSMISSION,
@@ -64,12 +65,13 @@ enum BsdfEventType
 #define FLAG_HIT           0x00000001
 // Set when reaching the __anyhit__shadow program. Indicates visibility test failed.
 #define FLAG_SHADOW        0x00000002
+// The continuation position was offset geometrically, independently of tmin.
+#define FLAG_SAFE_ORIGIN   0x00000004
 // Set if the material stack is not empty.
 // This is implicit with the idxStack value.
 //#define FLAG_VOLUME                 0x00000010 
-// HACK Not implementing volume scattering.
-//#define FLAG_VOLUME_SCATTERING      0x00000020
-//#define FLAG_VOLUME_SCATTERING_MISS 0x00000040
+#define FLAG_VOLUME_SCATTERING      0x00000020
+#define FLAG_VOLUME_SCATTERING_MISS 0x00000040
 
 // Small 4 entries deep material stack.
 #define MATERIAL_STACK_LAST  3
@@ -87,7 +89,7 @@ enum BsdfEventType
 struct MaterialStack
 {
   float4 absorption_ior;  // .xyz = absorption coefficient (sigma_a), .w = index of refraction.
-  //float4 scattering_bias; // .xyz = scattering coefficient (sigma_s), .w = directional bias.
+  float4 scattering_bias; // .xyz = scattering coefficient (sigma_s), .w = HG anisotropy.
 };
 
 
@@ -96,7 +98,10 @@ struct PerRayData
 {
   // 16-byte alignment
   // Small material stack tracking IOR, absorption ansd scattering coefficients of the entered materials. Entry 0 is vacuum.
-  MaterialStack stack[MATERIAL_STACK_SIZE]; // FIXME No need for structure when there is only one float4 insde it.
+  MaterialStack stack[MATERIAL_STACK_SIZE];
+
+  double3 positionResidual; // Unrounded low-order motion from volume steps.
+  double distance;         // Physical segment length; can be smaller than a float.
   
   // 8-byte alignment
   
@@ -106,7 +111,6 @@ struct PerRayData
   unsigned int seed;  // Random number generator input.
   
   float3 pos;         // Current surface hit point or volume sample point, in world space
-  float  distance;    // Distance from the ray origin to the current position, in world space. Needed for absorption of nested materials.
   
   float3 wo;          // Outgoing direction, to observer, in world space.
   float3 wi;          // Incoming direction, to light, in world space.
@@ -120,8 +124,7 @@ struct PerRayData
   unsigned int flags; // Bitfield with flags. See FLAG_* defines above for its contents.
 
   float3 sigma_t;     // Extinction coefficient (sigma_a + sigma_s) in a homogeneous medium.
-  //int    walk;        // Number of random walk steps done through scattering volume.
-  //float3 pdfVolume;   // Volume extinction sample pdf. Used to adjust the throughput along the random walk.
+  float3 pdfVolume;   // RGB channel probabilities for free-flight sampling.
 
   int indexMaterial; // Result of a picking ray. 
 

@@ -51,6 +51,7 @@ struct LaunchParameters
 
   float4* bufferAccum;   // Output buffer for the accumulated linear radiance
   int*    bufferPicking; // Output buffer for the picked material index (single integer).
+  float*  bufferTriangleEdges; // Independent, accumulated viewport-only edge coverage.
 
 
   int2   resolution; // Rendering resolution. Usually matches optixGetLaunchDimensions, except when picking!
@@ -63,6 +64,8 @@ struct LaunchParameters
   //unsigned int height;
 
   unsigned int iteration;    // Sub-frame iteration index.
+  unsigned int triangleEdgeIteration; // Edge coverage sample index, independent of radiance.
+  float        triangleEdgeWidth; // Full line width in render pixels (converted from viewport pixels).
   float        sceneEpsilon; // Scene-dependent epsilon value on ray tmin to avoid self-intersections.
   int          numLights;    // Number of entries inside the lightDefinitions array.
   

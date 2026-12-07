@@ -37,6 +37,7 @@
 #include "material_definition.h"
 #include "light_definition.h"
 #include "shader_common.h"
+#include "volume_scattering.h"
 #include "transform.h"
 #include "random_number_generators.h"
 #include "bxdf_common.h"
@@ -301,16 +302,7 @@ extern "C" __global__ void __closesthit__bsdf_ggx_smith()
   thePrd->distance = optixGetRayTmax();
   thePrd->pos += thePrd->wi * thePrd->distance;
 
-  // If we're inside a volume and hit something, the path throughput needs to be modulated
-  // with the transmittance along this segment before adding surface or light radiance!
-  if (0 < thePrd->idxStack) // This assumes the first stack entry is vaccuum.
-  {
-    thePrd->throughput *= expf(thePrd->sigma_t * -thePrd->distance);
-
-    // Increment the volume scattering random walk counter.
-    // Unused when FLAG_VOLUME_SCATTERING is not set.
-    ++thePrd->walk;
-  }
+  applyVolumeTransmittance(thePrd);
 
   // Start fresh with the next BSDF sample.
   // Save the current path throughput for the direct lighting contribution.

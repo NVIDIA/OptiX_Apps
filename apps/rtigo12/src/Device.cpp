@@ -302,6 +302,10 @@ Device::Device(const int ordinal,
 
   OPTIX_CHECK( m_api.optixDeviceContextCreate(m_cudaContext, &options, &m_optixContext) );
 
+  /* disable the cache when profiling
+  OPTIX_CHECK( m_api.optixDeviceContextSetCacheEnabled(m_optixContext, 1) );
+  */
+
 #if 0
   // For profiling only: disable the disk cache.
   OPTIX_CHECK( m_api.optixDeviceContextSetCacheEnabled(m_optixContext, 0) );

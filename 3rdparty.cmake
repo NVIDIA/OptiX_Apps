@@ -81,8 +81,10 @@ elseif((${cl_version} VERSION_GREATER_EQUAL "19.30") AND (${cl_version} VERSION_
   # MSVS 2022 with VC toolset 14.3
   set(GENERATOR "Visual Studio 17 2022")
   set(MSVC_TOOLSET "msvc-14.3")
-  # Newer MSVS versions are not supported by available CUDA toolkits at this time.
-  # TODO test Visual Studio 18 2026 (toolset msvc-14.5)
+elseif((${cl_version} VERSION_GREATER_EQUAL "19.50") AND (${cl_version} VERSION_LESS_EQUAL "19.59"))
+  set(GENERATOR "Visual Studio 18 2026")
+  set(MSVC_TOOLSET "msvc-14.5")
+  set(MSVC_SOLUTION_EXT "slnx")
 endif()
 
 #message("CMAKE_COMMAND = " "${CMAKE_COMMAND}")
@@ -381,6 +383,10 @@ macro(optix_toolkit_build)
       if (NOT "${otk_install_result}" STREQUAL "0")
         message(FATAL_ERROR "OptiX Toolkit ${otk_config} installation failed: ${otk_install_result}")
       endif()
+      # OTK 1.3.0's ShaderUtil header file set omits the implementation headers
+      # included by its public self-intersection avoidance interface.
+      file(INSTALL DIRECTORY "${OTK_SOURCE_DIR}/ShaderUtil/include/OptiXToolkit/ShaderUtil/SelfIntersectionAvoidance"
+        DESTINATION "${otk_config_install_dir}/include/OptiXToolkit/ShaderUtil")
       foreach(otk_file include/OptiXToolkit/CuOmmBaking/CuOmmBaking.h lib/OptiXToolkit/CuOmmBaking.lib)
         if (NOT EXISTS "${otk_config_install_dir}/${otk_file}")
           message(FATAL_ERROR "OptiX Toolkit installation is missing ${otk_config_install_dir}/${otk_file}")
