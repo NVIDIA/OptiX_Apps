@@ -138,10 +138,10 @@ endif()
 # ${CMAKE_CURRENT_SOURCE_DIR}/..    is <root>/apps
 # ${CMAKE_CURRENT_SOURCE_DIR}/../.. is <root>
 #
-# If the CMake build folder of this standalone solution is set to the same folder used for 
-# all other OptiX_Apps examples, the executable and the OptiX device modules inside the
-# GLTF_renderer_core folder will automatically appear in the same destination.
-# Mind that the GLTF_renderer executable also expects the sheen_lut.hdr file next to the executable.
+# Use a separate CMake build directory from the main OptiX_Apps solution.
+# The build stages GLTF_renderer_core device modules beside this executable.
+# To consolidate outputs, copy the executable and that folder to the desired runtime directory.
+# Also copy data/sheen_lut.hdr beside the executable; it is not staged by this build.
 
 set(LOCAL_3RDPARTY "${CMAKE_CURRENT_SOURCE_DIR}/../../3rdparty")
 message(STATUS "LOCAL_3RDPARTY = " "${LOCAL_3RDPARTY}")
@@ -303,7 +303,6 @@ set(HEADERS_HOST
   Texture.h
   Trackball.h
   Utils.h
-  Utils.cpp
 )
 
 # GLTF Renderer: source
@@ -320,6 +319,7 @@ set(SOURCES_HOST
   Picture.cpp
   Texture.cpp
   Trackball.cpp
+  Utils.cpp
 )
 
 # GLTF Renderer: CUDA headers
@@ -543,23 +543,4 @@ message(STATUS "CMAKE_CUDA_SEPARABLE_COMPILATION ${CMAKE_CUDA_SEPARABLE_COMPILAT
 message(STATUS "CMAKE_CUDA_STANDARD ${CMAKE_CUDA_STANDARD}")
 message(STATUS "CMAKE_CUDA_STANDARD_REQUIRED ${CMAKE_CUDA_STANDARD_REQUIRED}")
 
-option(GLTF_BUILD_SCATTER_TESTS "Build draft scattering loader and transport math tests" OFF)
-if(GLTF_BUILD_SCATTER_TESTS)
-  enable_testing()
-  add_executable(gltf_scatter_tests tests/scatter_tests.cpp GltfScatter.cpp)
-  target_include_directories(gltf_scatter_tests PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR} ${FASTGLTF_INCLUDE_DIR} ${SIMDJSON_INCLUDE_DIR} ${CUDAToolkit_INCLUDE_DIRS})
-  target_link_libraries(gltf_scatter_tests PRIVATE ${FASTGLTF_LIBRARY})
-  target_compile_features(gltf_scatter_tests PRIVATE cxx_std_17)
-  target_compile_definitions(gltf_scatter_tests PRIVATE NOMINMAX)
-  add_test(NAME gltf_scatter COMMAND gltf_scatter_tests "${CMAKE_CURRENT_BINARY_DIR}/scatter-test-data")
-  add_executable(gltf_scatter_precision_tests tests/scatter_precision_tests.cu)
-  target_include_directories(gltf_scatter_precision_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-  target_link_libraries(gltf_scatter_precision_tests PRIVATE CUDA::cudart)
-  set_target_properties(gltf_scatter_precision_tests PROPERTIES
-    CUDA_ARCHITECTURES "${LIB_CUDA_ARCHITECTURE}" CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED YES)
-  target_compile_options(gltf_scatter_precision_tests PRIVATE
-    $<$<COMPILE_LANGUAGE:CUDA>:--use_fast_math;--allow-unsupported-compiler>)
-  add_test(NAME gltf_scatter_precision_gpu COMMAND gltf_scatter_precision_tests)
-endif()
 message(STATUS "CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES ${CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES}")

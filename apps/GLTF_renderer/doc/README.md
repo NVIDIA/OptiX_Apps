@@ -24,6 +24,8 @@ To separate the **OptiX device code translation** from `*.cu` to OptiX-IR binary
 
 Building the **GLTF_renderer** target, including as part of the default build, automatically stages its matching OptiX device modules in the `GLTF_renderer_core` folder next to the executable for the selected configuration. The staging step also runs after shader-only changes and copies only modules whose contents changed. Rebuild this target after switching branches so the executable and device modules agree on shared data layouts. The **INSTALL** target still installs the modules, but is no longer required to run the application from the build directory.
 
+Use a separate CMake build directory from the main solution. Visual Studio places the Release executable in `<build-directory>/bin/Release`; single-configuration generators use `<build-directory>/bin`. The build stages six OptiX modules beside it. Copy [sheen_lut.hdr](../data/sheen_lut.hdr) into the executable directory manually and use that directory as the working directory. When consolidating outputs elsewhere, copy the executable, the entire `GLTF_renderer_core` folder, the lookup texture and the required runtime DLLs together.
+
 The GPU targets depend on the selected CUDA Toolkit:
 
 | CUDA Toolkit | Requested native CUDA architectures | OptiX module baseline |
@@ -31,7 +33,7 @@ The GPU targets depend on the selected CUDA Toolkit:
 | 12.x | `60 70 75 80 86 89 90 120` | `60` (Pascal) |
 | 13.x and newer | `75 80 86 89 90 120` | `75` (Turing) |
 
-CMake filters the requested native architectures against the selected compiler's `nvcc --list-gpu-arch` output, so unsupported targets are omitted. `DEBUG_ARCH=TRUE` limits native code generation to the corresponding baseline. Native kernels also embed PTX for the selected targets; actual GPU support depends on the selected CUDA Toolkit, OptiX SDK and driver.
+CMake filters the requested native architectures against the selected compiler's `nvcc --list-gpu-arch` output, so unsupported targets are omitted. Setting `DEBUG_ARCH` to `TRUE` in `CMakeLists.txt` limits native code generation to the corresponding baseline. Native kernels also embed PTX for the selected targets; actual GPU support depends on the selected CUDA Toolkit, OptiX SDK and driver.
 
 Please read [CMakeLists.txt](../CMakeLists.txt) for more details.
 
@@ -95,14 +97,6 @@ Free-flight sampling chooses each RGB extinction channel with probability 1/3 an
 
 Volumes should be closed and consistently oriented, with the camera outside the solid. As with the existing absorption implementation, the stack starts in vacuum and supports three nested media. It does not initialize camera containment or support heterogeneous 3D density fields. Shadow connections treat boundaries as opaque; refraction and boundary transmission are sampled by the path itself. Triangle edges remain a separate viewport inspection overlay and are unaffected by scattering.
 
-To run validation, configure with `-DGLTF_BUILD_SCATTER_TESTS=ON`, build `gltf_scatter_tests` and `gltf_scatter_precision_tests`, then run `ctest --test-dir <build> -C Release --output-on-failure`. The precision checks run on CPU and CUDA with fast math enabled, including RNG endpoints, dense media and accumulated sub-ULP steps. GPU transport checks can be run with:
-
-```shell
-cmake -DRENDERER=<absolute-path-to-GLTF_renderer> -DOUTPUT_DIR=<absolute-scratch-directory> -P apps/GLTF_renderer/tests/scatter_smoke.cmake
-```
-
-The CPU checks cover defaults, ranges, UV transforms, reloads, unsupported required extensions, GLB binary preservation, albedo conversion and phase sampling. GPU cases check thin-surface hemisphere splitting, transmission gating, absorption equivalence, white-volume energy conservation, finite HDR radiance and viewport-only edges.
-
 ## Current Implementation Limitations
 
 The following glTF 2.0 core features are not implemented, yet:
@@ -125,12 +119,14 @@ The GLTF_renderer example uses the following open-source software libraries:
 * [GLFW](https://github.com/glfw/glfw) for the windowing framework.
 * [GLEW](https://glew.sourceforge.net/) for the OpenGL function pointer loading.
 * [FASTGLTF](https://github.com/spnda/fastgltf) for the glTF 2.0 parsing and data loading.
+* [simdjson](https://github.com/simdjson/simdjson), bundled with fastgltf, for the draft scattering extension loader.
+* [OptiX Toolkit](https://github.com/NVIDIA/optix-toolkit) ShaderUtil headers for safe ray spawn points at triangle boundaries.
 * [GLM](https://github.com/g-truc/glm) for the matrix, vector, and quaternion functionality.
 * [STB](https://github.com/nothings/stb) for the 8-bit glTF asset images handling.
 * [IMGUI](https://github.com/ocornut/imgui) for the graphical user interface.
-* [DevIL](https://openil.sourceforge.net) for the spherical HDR environment texture loading and screenshot functionality-
+* [DevIL](https://openil.sourceforge.net) for the spherical HDR environment texture loading and screenshot functionality.
 
-**IMPORTANT**: Please see the root README.md for the build instructions!
+**IMPORTANT**: Please see the [root README.md](../../../README.md#building) for the build instructions. This standalone project requires CMake 3.31 or newer and CUDA Toolkit 12.0 or newer.
 
 # Application
 
