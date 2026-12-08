@@ -50,10 +50,6 @@
 // This threshold is used to make them different if needed.
 #define IOR_THRESHOLD 1.0e-4f
 
-// 0 == Brute force path tracing without next event estimation (direct lighting). // Debug setting to compare lighting results.
-// 1 == Next event estimation per path vertex (direct lighting) and using MIS with power heuristic. // Default.
-#define USE_NEXT_EVENT_ESTIMATION 1
-
 // 0 == All debug features disabled. Code optimization level on maximum. (Benchmark only in this mode!)
 // 1 == All debug features enabled. Code generated with full debug info. (Really only for debugging, big performance hit!)
 #define USE_DEBUG_EXCEPTIONS 0

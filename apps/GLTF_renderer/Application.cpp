@@ -1916,11 +1916,27 @@ void Application::guiWindow()
       m_launchParameters.directLighting = (m_useDirectLighting) ? 1 : 0;
       m_launchParameters.iteration = 0u; // Restart accumulation.
     }
+    if (ImGui::IsItemHovered())
+    {
+      ImGui::SetTooltip("Controls next-event estimation (NEE) at surfaces and inside scattering volumes.\n"
+                        "On: explicitly sample lights using shadow rays and matching MIS weights.\n"
+                        "Off: brute-force path tracing; light comes from paths reaching emitters\n"
+                        "or the environment, usually requiring more samples.\n"
+                        "Point and directional lights require this option.");
+    }
     // Allow disabling all occlusionTexture effects globally.
     if (ImGui::Checkbox("Ambient Occlusion", &m_useAmbientOcclusion))
     {
       m_launchParameters.ambientOcclusion = (m_useAmbientOcclusion) ? 1 : 0;
       m_launchParameters.iteration = 0u; // Restart accumulation.
+    }
+    if (ImGui::IsItemHovered())
+    {
+      ImGui::SetTooltip("Uses baked ambient occlusion from glTF material textures.\n"
+                        "On: applies the occlusion texture and its strength to diffuse\n"
+                        "and metallic environment lighting. Off: ignores these textures.\n"
+                        "Materials without an occlusion texture are unaffected.\n"
+                        "Ray-traced shadows and visibility remain active in both modes.");
     }
     if (ImGui::Checkbox("Show Environment", &m_showEnvironment))
     {
