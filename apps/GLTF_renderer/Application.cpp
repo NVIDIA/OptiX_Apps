@@ -2445,7 +2445,9 @@ void Application::guiWindow()
 
       if (!isMaterialActive(static_cast<int>(m_indexMaterial)))
       {
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.2f, 0.2f, 1.0f));
         ImGui::TextWrapped("This material is not used by the current scene/variant; edits will not affect the render.");
+        ImGui::PopStyleColor();
         if (ImGui::IsItemHovered())
         {
           ImGui::SetTooltip("Select the material used by the active variant, or Ctrl+left-click the mesh to pick it.");
