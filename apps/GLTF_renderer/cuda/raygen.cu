@@ -32,6 +32,7 @@
 #include "camera_ray.h"
 #include "launch_parameters.h"
 #include "light_definition.h"
+#include "noise_statistics.h"
 #include "per_ray_data.h"
 #include "random.h"
 #include "scatter.h"
@@ -261,6 +262,10 @@ extern "C" __global__ void __raygen__path_tracer()
   {
     const unsigned int index = theLaunchParameters.resolution.x * theLaunchIndex.y + theLaunchIndex.x; // Linear image pixel index.
 
+    updateNoiseStatistics(theLaunchParameters.bufferNoiseStatistics[index],
+                          radiance,
+                          theLaunchParameters.iteration);
+
     if (0 < theLaunchParameters.iteration)
     {
       const float t = 1.0f / static_cast<float>(theLaunchParameters.iteration + 1);
@@ -331,6 +336,11 @@ extern "C" __global__ void __raygen__path_tracer_surface()
 
   if (theLaunchParameters.picking.x < 0.0f) // Rendering.
   {
+    const unsigned int index = theLaunchParameters.resolution.x * theLaunchIndex.y + theLaunchIndex.x;
+    updateNoiseStatistics(theLaunchParameters.bufferNoiseStatistics[index],
+                          radiance,
+                          theLaunchParameters.iteration);
+
     if (0 < theLaunchParameters.iteration)
     {
       float4 colorAccum;

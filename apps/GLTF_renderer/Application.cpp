@@ -39,6 +39,7 @@
 #include <stb_image.h>
 
 #include <algorithm>
+#include <cmath>
 #include <iostream>
 #include <fstream>
 #include <sstream>
@@ -52,6 +53,7 @@
 
 #include "cuda/hit_group_data.h"
 #include "cuda/light_definition.h"
+#include "cuda/noise_statistics.h"
 #include "cuda/vector_math.h"
 
 #include "Record.h"
@@ -1193,6 +1195,12 @@ void Application::updateBuffers()
 
   const size_t numElementsResolution = size_t(m_resolution.x) * size_t(m_resolution.y);
 
+  // Independent storage also works when radiance accumulates in an OpenGL surface.
+  // Sample zero initializes each pixel, so resizing needs no buffer clear.
+  m_noiseStatistics.grow(numElementsResolution * sizeof(float2));
+  m_launchParameters.bufferNoiseStatistics = reinterpret_cast<float2*>(m_noiseStatistics.d_ptr);
+  m_noiseSamples = 0;
+
   // Always resize the host output buffer.
   delete[] m_bufferHost;
   m_bufferHost = new float4[numElementsResolution];
@@ -1320,6 +1328,13 @@ bool Application::render()
     m_isDirtyResolution = false;
   }
 
+  // All existing accumulation resets also reset the statistics in sample zero.
+  // Invalidate the UI snapshot before rendering a changed camera, scene or material.
+  if (m_launchParameters.iteration == 0)
+  {
+    m_noiseSamples = 0;
+  }
+
   switch (m_interop)
   {
     case INTEROP_PBO:
@@ -1431,10 +1446,38 @@ bool Application::render()
 
   if (repaint)
   {
+    updateNoiseEstimate(); // Outside the samples/second benchmark timing interval.
     updateTriangleEdges(); // Independent camera visibility, never a material-picking launch.
   }
 
   return repaint;
+}
+
+void Application::updateNoiseEstimate()
+{
+  const unsigned int samples = m_launchParameters.iteration;
+  if (samples < 2)
+  {
+    return;
+  }
+
+  const auto now = std::chrono::steady_clock::now();
+  if (now - m_noiseUpdateTime < std::chrono::milliseconds(500))
+  {
+    return;
+  }
+
+  m_noisePercentileWorkspace.grow(noisePercentileWorkspaceSize());
+  const unsigned int pixels = static_cast<unsigned int>(size_t(m_resolution.x) * size_t(m_resolution.y));
+  CUDA_CHECK( device_noise_percentile(m_cudaStream,
+                                       m_launchParameters.bufferNoiseStatistics,
+                                       pixels,
+                                       samples,
+                                       reinterpret_cast<void*>(m_noisePercentileWorkspace.d_ptr),
+                                       &m_noiseP95) );
+  CUDA_CHECK( cudaStreamSynchronize(m_cudaStream) );
+  m_noiseSamples = samples;
+  m_noiseUpdateTime = std::chrono::steady_clock::now();
 }
 
 void Application::invalidateTriangleEdges()
@@ -1820,6 +1863,29 @@ void Application::guiWindow()
   }
   if (ImGui::CollapsingHeader("System"))
   { 
+    ImGui::Text("Samples per pixel: %u", m_launchParameters.iteration);
+    if (m_noiseSamples == 0 || m_launchParameters.iteration < m_noiseSamples)
+    {
+      ImGui::TextUnformatted("Estimated noise (P95): collecting samples");
+    }
+    else if (!std::isfinite(m_noiseP95))
+    {
+      ImGui::TextUnformatted("Estimated noise (P95): unbounded (non-finite samples/statistics)");
+    }
+    else
+    {
+      ImGui::Text("Estimated noise (P95): %.2f%% (at %u spp)", 100.0 * double(m_noiseP95), m_noiseSamples);
+    }
+    if (ImGui::IsItemHovered())
+    {
+      ImGui::SetTooltip("Estimated standard error of linear HDR luminance divided by mean luminance.\n"
+                        "P95 means 95%% of image pixels have this estimated relative noise or less.\n"
+                        "Uses all pixels, with a minimum mean luminance of 0.0001 near black.\n"
+                        "Requires two samples per pixel; refreshes at most twice per second.\n"
+                        "Resets with accumulation. Few samples can miss rare bright paths.\n"
+                        "Measures luminance noise, not color noise or systematic rendering errors.");
+    }
+
     ImGui::RadioButton("off", (int*) & m_benchmarkMode, OFF);
     ImGui::SameLine();
     if (ImGui::RadioButton("frames/second", (int*) & m_benchmarkMode, FPS))
@@ -5185,6 +5251,10 @@ void Application::cleanup()
   }
   
   m_growMorphWeights.clear();
+  m_noiseStatistics.clear();
+  m_noisePercentileWorkspace.clear();
+  m_launchParameters.bufferNoiseStatistics = nullptr;
+  m_noiseSamples = 0;
   m_growSkinMatrices.clear();
 
   m_growIas.clear();

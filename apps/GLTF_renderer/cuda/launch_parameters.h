@@ -52,6 +52,7 @@ struct LaunchParameters
   float4* bufferAccum;   // Output buffer for the accumulated linear radiance
   int*    bufferPicking; // Output buffer for the picked material index (single integer).
   float*  bufferTriangleEdges; // Independent, accumulated viewport-only edge coverage.
+  float2* bufferNoiseStatistics; // Per-pixel linear luminance mean and Welford M2.
 
 
   int2   resolution; // Rendering resolution. Usually matches optixGetLaunchDimensions, except when picking!

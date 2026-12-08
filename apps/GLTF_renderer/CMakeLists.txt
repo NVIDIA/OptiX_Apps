@@ -330,6 +330,7 @@ set(HEADERS_CUDA
   ${CMAKE_CURRENT_SOURCE_DIR}/MyAssert.h
   ${CMAKE_CURRENT_SOURCE_DIR}/cuda/vector_math.h
   ${CMAKE_CURRENT_SOURCE_DIR}/cuda/geometry_data.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/cuda/noise_statistics.h
 )
 
 # GLTF Renderer: CUDA kernels
@@ -337,11 +338,13 @@ set(HEADERS_CUDA
 set(SOURCES_CUDA
   ${CMAKE_CURRENT_SOURCE_DIR}/cuda/kernel_morphing.cu
   ${CMAKE_CURRENT_SOURCE_DIR}/cuda/kernel_skinning.cu
+  ${CMAKE_CURRENT_SOURCE_DIR}/cuda/kernel_noise.cu
 )
 
 # GLTF Renderer: OptiX specific headers
 
 set(HEADERS_OPTIX
+  ${CMAKE_CURRENT_SOURCE_DIR}/cuda/noise_statistics.h
   ${CMAKE_CURRENT_SOURCE_DIR}/cuda/scatter_surface.h
   ${CMAKE_CURRENT_SOURCE_DIR}/cuda/volume_transport.h
   ${CMAKE_CURRENT_SOURCE_DIR}/cuda/scatter.h

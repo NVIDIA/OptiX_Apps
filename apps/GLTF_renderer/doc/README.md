@@ -257,6 +257,12 @@ The application is using the ImGui *Docking* branch code, which allows dragging 
 
 ![System Pane](./gui_system.png)
 
+* **Samples per pixel / Estimated noise (P95)**
+
+    The noise estimate is the 95th percentile of per-pixel relative standard errors in linear HDR luminance. For example, 2% means that at least 95% of image pixels have estimated relative noise of 2% or less. All pixels are included; mean luminance is floored at 0.0001 near black. The estimate requires at least two samples per pixel, refreshes at most twice per second, and resets whenever accumulation restarts. The displayed sample count identifies the measurement's age. A non-finite result is reported as unbounded. This measures luminance sampling noise; it does not detect color noise or systematic errors, and few samples can miss rare bright paths. Percentile measurement is excluded from the samples/second benchmark's timing interval.
+
+    The per-pixel variance statistics use Welford's online algorithm, which PBRT also uses; see [PBRT's variance estimator references](https://pbr-book.org/4ed/Utilities/Further_Reading). The P95 aggregation and GPU percentile calculation are implemented specifically for this renderer.
+
 * **Benchmark** (radio buttons: off (default), frames/second, samples/second)
 
     The benchmark radio buttons allow two select two different benchmark modes inside the application.

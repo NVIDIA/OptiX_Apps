@@ -289,6 +289,7 @@ private:
 
   void updateCamera();
   void updateBuffers();
+  void updateNoiseEstimate();
   void invalidateTriangleEdges();
   void releaseTriangleEdgeBuffers();
   void updateTriangleEdges();
@@ -613,6 +614,12 @@ private:
 
   LaunchParameters  m_launchParameters   = {};
   LaunchParameters* m_d_launchParameters = nullptr;
+
+  DeviceBuffer m_noiseStatistics;
+  DeviceBuffer m_noisePercentileWorkspace;
+  float m_noiseP95 = 0.0f; // Relative standard error as a fraction, not percent.
+  unsigned int m_noiseSamples = 0; // SPP of the last percentile measurement; zero means unavailable.
+  std::chrono::steady_clock::time_point m_noiseUpdateTime = {};
 
   size_t m_indexCamera   = 0; // The currently selected camera. The GUI only offers to switch cameras if there are more than one.
   size_t m_indexVariant  = 0; // The currently selected material variant.
