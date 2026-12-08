@@ -317,6 +317,7 @@ private:
   void updateSBT();
   void updateTriangleEdgeSBT(std::vector<dev::HitGroupRecord> records);
   void updateMaterial(const int index, const bool rebuild);
+  bool isMaterialActive(const int indexMaterial) const;
   void updateVariant();
   void updateSBTMaterialData();
 

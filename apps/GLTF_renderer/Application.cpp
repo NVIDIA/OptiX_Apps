@@ -2443,6 +2443,15 @@ void Application::guiWindow()
         ImGui::EndCombo();
       }
 
+      if (!isMaterialActive(static_cast<int>(m_indexMaterial)))
+      {
+        ImGui::TextWrapped("This material is not used by the current scene/variant; edits will not affect the render.");
+        if (ImGui::IsItemHovered())
+        {
+          ImGui::SetTooltip("Select the material used by the active variant, or Ctrl+left-click the mesh to pick it.");
+        }
+      }
+
       // Now display all editable material parameters.
       // (There is a lot of repeated code in here, because otherwise ImGui didn't build unique widgets!)
       const MaterialData& org = m_materialsOrg[m_indexMaterial];
@@ -6341,6 +6350,21 @@ void Application::updateTriangleEdgeSBT(std::vector<dev::HitGroupRecord> records
 }
 
 
+bool Application::isMaterialActive(const int indexMaterial) const
+{
+  for (const dev::Instance& instance : m_instances)
+  {
+    for (const dev::DevicePrimitive& primitive : m_deviceMeshes[instance.indexDeviceMesh].primitives)
+    {
+      if (primitive.currentMaterial == indexMaterial)
+      {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 void Application::updateMaterial(const int indexMaterial, const bool rebuild)
 {
   MY_ASSERT(m_sbt.hitgroupRecordBase != 0);
@@ -6422,6 +6446,24 @@ void Application::updateSBTMaterialData()
 
 void Application::updateVariant()
 {
+  // Follow the inspected material only when all its active primitives agree on
+  // one replacement. Keep intentional inactive selections and ambiguous splits.
+  std::set<int> inspectedReplacements;
+  for (const dev::Instance& instance : m_instances)
+  {
+    const dev::DeviceMesh& deviceMesh = m_deviceMeshes[instance.indexDeviceMesh];
+    const dev::HostMesh& hostMesh = m_hostMeshes[deviceMesh.key.idxHostMesh];
+    for (const dev::HostPrimitive& primitive : hostMesh.primitives)
+    {
+      if (primitive.getPrimitiveType() == deviceMesh.key.primitiveType &&
+          primitive.currentMaterial == static_cast<int>(m_indexMaterial))
+      {
+        inspectedReplacements.insert(primitive.mappings.empty()
+          ? primitive.currentMaterial : primitive.mappings[m_indexVariant]);
+      }
+    }
+  }
+
   bool changed   = false;
   bool rebuildAS = false;
 
@@ -6507,6 +6549,14 @@ void Application::updateVariant()
     updateSBTMaterialData();
     
     m_launchParameters.iteration = 0u; // Restart accumulation when any material in the currently active scene changed.   
+  }
+  if (inspectedReplacements.size() == 1)
+  {
+    const int replacement = *inspectedReplacements.begin();
+    if (replacement >= 0 && static_cast<size_t>(replacement) < m_materials.size())
+    {
+      m_indexMaterial = static_cast<size_t>(replacement);
+    }
   }
 }
 
