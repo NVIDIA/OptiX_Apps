@@ -216,6 +216,10 @@ The executable supports the following command line options. The value in bracket
 
     Enable the viewport triangle edge overlay at startup. Saved images remain unchanged.
 
+* `--novsync` (off)
+
+    Request unsynchronized buffer swaps by setting the OpenGL swap interval to zero. Without this option, the application leaves the main window's swap interval unchanged. Driver settings may override this request; if FPS remains limited to the monitor refresh rate, set Vertical sync to Off for GLTF_renderer in NVIDIA Control Panel.
+
 ## Viewport Interactions
 
 * Key
@@ -257,7 +261,7 @@ The application is using the ImGui *Docking* branch code, which allows dragging 
 
     The benchmark radio buttons allow two select two different benchmark modes inside the application.
     
-    The **frames/second** option measures the complete pipeline with animation, raytracing, rasterization (image and GUI) and final display of the image texture and swapbuffers. (If this results in framerates limited to the monitor refresh rate, like 60 Hz, then force the the `Vsync` option inside the NVIDIA Display Control Panel to `off`!)
+    The **frames/second** option measures the complete pipeline with animation, raytracing, rasterization (image and GUI) and final display of the image texture and swapbuffers. Use `--novsync` when benchmarking. If the driver still limits framerates to the monitor refresh rate, like 60 Hz, force the `Vsync` option inside the NVIDIA Display Control Panel to `off`.
     
     The **samples/second** option changes the code path inside the render() function to measure the pure raytracing performance in number of samples, which matches the asynchronous optixLaunch invocations. This does does **not** include the time it takes to migrate the rendered image to the OpenGL texture or the display to the screen. The number of samples/second is greatly affected by the next GUI field *Launches*.
     

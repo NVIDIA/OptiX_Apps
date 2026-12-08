@@ -51,6 +51,7 @@ Options::Options()
   , m_sphereRadiusFraction(0.005f)
   , m_smokeTest(false)
   , m_triangleEdges(false)
+  , m_noVsync(false)
 {
 }
 
@@ -186,6 +187,10 @@ bool Options::parseCommandLine(int argc, char *argv[])
     else if (arg == "--triangle-edges")
     {
       m_triangleEdges = true;
+    }
+    else if (arg == "--novsync")
+    {
+      m_noVsync = true;
     }
     else
     {
@@ -342,6 +347,11 @@ bool Options::getTriangleEdges() const
   return m_triangleEdges;
 }
 
+bool Options::getNoVsync() const
+{
+  return m_noVsync;
+}
+
 // private:
 
 void Options::printUsage(std::string const& argv0)
@@ -363,6 +373,7 @@ void Options::printUsage(std::string const& argv0)
     "  -r | --radius <fraction>  Fraction of the scene diameter. (0.005)\n"
     "       --smoke-test     Render one frame and exit; requires --file.\n"
     "       --triangle-edges Start with triangle edges enabled in the viewport only.\n"
+    "       --novsync        Disable VSync (driver settings may override).\n"
     "Viewport Interactions:\n"
     "  SPACE       Toggle GUI display.\n"
     "  P           Save image as tonemapped *.png.\n"

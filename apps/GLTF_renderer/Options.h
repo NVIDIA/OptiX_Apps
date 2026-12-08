@@ -59,6 +59,7 @@ public:
   float                 getSphereRadiusFraction() const;
   bool                  getSmokeTest() const;
   bool                  getTriangleEdges() const;
+  bool                  getNoVsync() const;
 
 private:
   void printUsage(std::string const& argv);
@@ -80,6 +81,7 @@ private:
   float                 m_sphereRadiusFraction;
   bool                  m_smokeTest;
   bool                  m_triangleEdges;
+  bool                  m_noVsync;
 };
 
 #endif // OPTIONS_H

@@ -107,6 +107,11 @@ int runApp(Options const& options)
 
   glfwMakeContextCurrent(window);
 
+  if (options.getNoVsync())
+  {
+    glfwSwapInterval(0);
+  }
+
   if (glewInit() != GL_NO_ERROR)
   {
     error_callback(APP_ERROR_GLEW_INIT, "GLEW failed to initialize.");
@@ -260,7 +265,8 @@ int runApp(Options const& options)
     if (benchmarkMode == Application::BenchmarkMode::FPS)
     {
       // Wait for the OpenGL SwapBuffers() to have finished. 
-      // If the result is limited to the monitor refresh Hz, disable VSYNC inside the NVIDIA Control Panel!
+      // Use --novsync; if the driver still limits FPS to the monitor refresh rate,
+      // disable VSYNC for this application inside the NVIDIA Control Panel.
       // Never benchmark graphics performance with VSYNC enabled!
       glFinish();
 
