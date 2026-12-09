@@ -40,6 +40,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cctype>
 #include <iostream>
 #include <fstream>
 #include <sstream>
@@ -734,10 +735,14 @@ void Application::drop(const int countPaths, const char* paths[])
     std::string strPath(paths[i]);
     utils::convertPath(strPath);
 
-    std::filesystem::path path(strPath);
-    std::filesystem::path ext = path.extension();
+    std::filesystem::path path = std::filesystem::u8path(strPath);
+    std::string ext = path.extension().string();
+    std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c)
+    {
+      return static_cast<char>(std::tolower(c));
+    });
 
-    if (ext.string() == std::string(".hdr"))
+    if (ext == ".hdr")
     {
       // The first found *.hdr file is the current environment light. Nothing changes.
       if (m_pathEnv == strPath)
@@ -758,14 +763,12 @@ void Application::drop(const int countPaths, const char* paths[])
       CUDA_CHECK( cudaDeviceSynchronize() ); // Wait until all rendering is finished before deleting and existing environment light.
       
       // Create the new environment light.
-      m_pathEnv = strPath;
-
       if (m_picEnv == nullptr)
       {
         m_picEnv = new Picture();
       }
 
-      if (!m_picEnv->load(m_pathEnv, IMAGE_FLAG_2D)) // This frees all images inside an existing Picture.
+      if (!m_picEnv->load(strPath, IMAGE_FLAG_2D)) // This frees all images inside an existing Picture.
       {
         return;
       }
@@ -786,6 +789,7 @@ void Application::drop(const int countPaths, const char* paths[])
       }
 
       m_texEnv = texture;
+      m_pathEnv = strPath;
 
       // Replace the spherical environment light in entry 0.
       LightDefinition& light = m_lightDefinitions[0];
@@ -797,7 +801,7 @@ void Application::drop(const int countPaths, const char* paths[])
       light.cdfU            = m_texEnv->getCDF_U(); 
       light.cdfV            = m_texEnv->getCDF_V();
       light.textureEmission = m_texEnv->getTextureObject();
-      light.emission        = make_float3(1.0f);
+      light.emission        = make_float3(m_colorEnv[0], m_colorEnv[1], m_colorEnv[2]) * m_intensityEnv;
       light.invIntegral     = 1.0f / m_texEnv->getIntegral();
       light.width           = m_texEnv->getWidth(); 
       light.height          = m_texEnv->getHeight();
@@ -810,11 +814,10 @@ void Application::drop(const int countPaths, const char* paths[])
       return; // Only load the first *.hdr file inside the dropped list.
     }
 
-    if (ext.string() == std::string(".gltf") ||
-        ext.string() == std::string(".glb"))
+    if (ext == ".gltf" || ext == ".glb")
     {
       // The first found *.gltf or *.glb.
-      std::filesystem::path pathDrop(strPath);
+      std::filesystem::path pathDrop = path;
 
       if (m_pathAsset == pathDrop)
       {
@@ -833,6 +836,7 @@ void Application::drop(const int countPaths, const char* paths[])
       catch(std::exception& e)
       {
         std::cerr << "WARNING: Caught exception: (Application::drop()) " << e.what() << "\n";
+        return;
       }
       if (m_isDirtyScene)
       {
@@ -3147,15 +3151,13 @@ std::vector<char> Application::readData(std::string const& filename)
 
 void Application::loadGLTF(const std::filesystem::path& path)
 {
-  std::cout << "loadGTF(" << path << ")\n"; // DEBUG
+  std::cout << "loadGTF(" << path.u8string() << ")\n"; // DEBUG
 
   if (!std::filesystem::exists(path))
   {
-    std::cerr << "WARNING: loadGLTF() filename " << path << " not found.\n";
+    std::cerr << "WARNING: loadGLTF() filename " << path.u8string() << " not found.\n";
     throw std::runtime_error("loadGLTF() File not found");
   }
-
-  m_sceneExtent.toInvalid();
 
   // Only the material extensions which are enabled inside the parser are actually filled
   // inside the fastgltf::Material and then transferred to the dev::Material inside initMaterials().
@@ -3210,6 +3212,7 @@ void Application::loadGLTF(const std::filesystem::path& path)
 //#endif
 
   m_asset = std::move(asset.get());
+  m_sceneExtent.toInvalid();
 }
 
 
